@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { expandKeywords, createTask } from '../api/client'
+import { createIdea } from '../api/ideas'
 import type { CreateTask, SearchMode } from '../api/types'
 
 interface KwHistoryEntry {
@@ -86,7 +87,9 @@ interface RowExpandPicker {
 
 export default function NewTask() {
   const navigate = useNavigate()
-  const [searchMode, setSearchMode] = useState<SearchMode>('keyword')
+  const [params] = useSearchParams()
+  const [searchMode, setSearchMode] = useState<SearchMode | 'ideas'>(params.get('mode') === 'ideas' ? 'ideas' : 'keyword')
+  const topicSearch = searchMode !== 'keyword'
   const [topic, setTopic] = useState('')
   const [deepRounds, setDeepRounds] = useState(3)
   const [yearFrom, setYearFrom] = useState(new Date().getFullYear() - 5)
@@ -246,7 +249,7 @@ export default function NewTask() {
       yearFrom > new Date().getFullYear() + 1
     )
       return
-    if (searchMode === 'deep') {
+    if (topicSearch) {
       if (!topic.trim()) return
     } else if (allKeywords.length === 0) {
       return
@@ -257,7 +260,7 @@ export default function NewTask() {
     setSubmitting(true)
     try {
       const data: CreateTask =
-        searchMode === 'deep'
+        topicSearch
           ? {
               year_from: yearFrom,
               enable_literature: true,
@@ -277,7 +280,7 @@ export default function NewTask() {
       const res = await createTask(data)
 
       const historyKeywords =
-        searchMode === 'deep' ? [topic.trim()] : allKeywords
+        topicSearch ? [topic.trim()] : allKeywords
       const entry: KwHistoryEntry = {
         id: res.task_id,
         keywords: historyKeywords,
@@ -291,7 +294,19 @@ export default function NewTask() {
       saveHistory(next)
       setHistory(next)
 
-      navigate(`/task/${res.task_id}`)
+      if (searchMode === 'ideas') {
+        const workspace = `/task/${res.task_id}?tab=ideas`
+        try {
+          const idea = await createIdea(res.task_id)
+          navigate(`${workspace}&idea=${encodeURIComponent(idea.idea_id)}`)
+        } catch (error) {
+          navigate(workspace, { state: {
+            ideaNotice: `检索任务已保存，构思作业的创建结果待确认。请先查看已有作业。${error instanceof Error ? error.message : ''}`,
+          } })
+        }
+      } else {
+        navigate(`/task/${res.task_id}`)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : '创建失败，请稍后重试。')
     } finally {
@@ -301,7 +316,7 @@ export default function NewTask() {
   }
 
   const previewSteps =
-    searchMode === 'deep'
+    topicSearch
       ? DEEP_STEPS
       : [
           { label: '关键词确认', icon: '🔑' },
@@ -317,7 +332,7 @@ export default function NewTask() {
     yearFrom <= new Date().getFullYear() + 1
   const canSubmit =
     validYear &&
-    (searchMode === 'deep' ? topic.trim().length > 0 : allKeywords.length > 0)
+    (topicSearch ? topic.trim().length > 0 : allKeywords.length > 0)
 
   return (
     <div>
@@ -338,7 +353,7 @@ export default function NewTask() {
             <label className="block text-sm font-medium text-gray-700 mb-2">
               检索模式
             </label>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => {
@@ -377,10 +392,19 @@ export default function NewTask() {
                   理解主题后多轮检索与总结
                 </p>
               </button>
+              <button
+                type="button"
+                onClick={() => { invalidateExpansion(); setSearchMode('ideas') }}
+                aria-pressed={searchMode === 'ideas'}
+                className={`rounded-lg border p-3 text-left transition-colors ${searchMode === 'ideas' ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white hover:bg-gray-50'}`}
+              >
+                <p className="text-sm font-medium text-gray-900">检索并构思</p>
+                <p className="mt-1 text-xs text-gray-500">调研方向，核查候选想法的相近工作</p>
+              </button>
             </div>
           </div>
 
-          {searchMode === 'deep' ? (
+          {topicSearch ? (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
                 研究主题
@@ -708,7 +732,7 @@ export default function NewTask() {
             disabled={submitting || !canSubmit}
             className="btn-primary w-full justify-center py-3"
           >
-            {submitting ? '正在创建研究…' : '开始研究 →'}
+            {submitting ? '正在创建研究…' : searchMode === 'ideas' ? '开始检索并构思' : '开始研究 →'}
           </button>
           <p className="text-xs text-slate-400 text-center">
             任务开始后可离开本页，进度和结果会自动保存。
@@ -722,7 +746,7 @@ export default function NewTask() {
           <dl className="text-sm space-y-3 pb-5 border-b border-slate-100">
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">检索方式</dt>
-              <dd>{searchMode === 'deep' ? '主题深度检索' : '关键词检索'}</dd>
+              <dd>{searchMode === 'ideas' ? '检索并构思' : topicSearch ? '主题深度检索' : '关键词检索'}</dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">检索范围</dt>
@@ -730,10 +754,10 @@ export default function NewTask() {
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">
-                {searchMode === 'deep' ? '检索轮数' : '关键词数量'}
+                {topicSearch ? '检索轮数' : '关键词数量'}
               </dt>
               <dd>
-                {searchMode === 'deep'
+                {topicSearch
                   ? `${deepRounds} 轮`
                   : `${allKeywords.length} 个`}
               </dd>
@@ -757,7 +781,7 @@ export default function NewTask() {
             ))}
           </ol>
           <p className="text-xs text-slate-500 leading-relaxed mt-6 p-3 bg-slate-50 rounded-lg">
-            {searchMode === 'deep'
+            {topicSearch
               ? '适合探索尚不熟悉的方向。主题越具体，检索结果越聚焦。'
               : '适合已有明确术语的研究。可以先扩展同义词，再选择需要的变体。'}
           </p>

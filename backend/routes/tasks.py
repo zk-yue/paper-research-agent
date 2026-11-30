@@ -65,7 +65,11 @@ async def get_task(task_id: str):
 
 @router.delete("/api/tasks/{task_id}")
 async def delete_task(task_id: str):
+    from backend.idea_service import idea_is_active
     from backend.review_service import review_is_active
+
+    if idea_is_active(task_id):
+        raise HTTPException(409, detail="请先停止此任务正在运行的 Idea 作业")
 
     if review_is_active(task_id):
         raise HTTPException(409, detail="请先停止此任务正在生成的综述")

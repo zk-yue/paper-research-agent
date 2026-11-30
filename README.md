@@ -126,6 +126,38 @@ python -m backend
 
 </details>
 
+### 在 Codex 对话里使用
+
+在 Codex 中打开本仓库，调用 `$paper-research` 即可使用项目 Skill。例如，先说“找近三年关于机器人触觉的代表论文，列出入选理由”，再说“用刚才第 1、3、5 篇写一份中文综述”。对话和网页共用任务 ID。也可以在虚拟环境里直接调用同一客户端（后端需已启动）。
+
+```bash
+paper-research-client submit "机器人触觉如何用于抓取控制？" --year-from 2024
+paper-research-client status TASK_ID
+paper-research-client papers TASK_ID
+paper-research-client review TASK_ID --papers 1 3 5 --language zh
+paper-research-client export TASK_ID REVIEW_ID -o review.md
+```
+
+将示例中的 ID 换成提交命令返回的值。可用 `list` 找回任务，用 `status` 查看检索和各版综述的进度。综述状态为 `done` 后即可导出完整正文。
+
+### 构思机器人研究 Idea
+
+在新建任务页输入研究方向，或在已有任务的研究构思页选定核心论文。在 Codex 里也可以说“用刚才的论文构思机器人触觉研究 Idea，先查清已有工作”。工作台会展示研究地图、候选及其查重证据。选中一个候选后，可以追加一轮补检，或生成最小证伪实验、完整实验计划和投稿定位。
+
+```bash
+paper-research-client ideas start --topic "遮挡抓取中触觉反馈何时有用？"
+paper-research-client ideas start --task-id TASK_ID --papers 1 3 --focus "找出现有基线的失效条件"
+paper-research-client ideas status TASK_ID IDEA_ID
+paper-research-client ideas deepen TASK_ID IDEA_ID CANDIDATE_ID
+paper-research-client ideas export TASK_ID IDEA_ID -o idea.md
+```
+
+前两行是两种可选入口。对新主题做较充分的调研时，可给第一条命令加上 `--rounds 5`，用 `--year-from` 纳入更早的工作。网页中选择“主题深度检索”或“检索并构思”，设置起始年份、检索轮数并关闭快速模式，即可使用相同流程。
+
+生成假设前，工作台按研究问题、方法与实验条件分批归纳有原文支持的记录，保留失败案例和相互矛盾的观察。展开候选的“构思依据”可看到启发它的论文和引文。每轮查重对去重后的候选论文分批初筛，每批最多 40 篇。系统随后核对最相近的论文，并向前和向后各追踪一层引文。网页的“调研依据”显示各批进度和来源缺口。
+
+输入 `ideas list TASK_ID` 找回版本，用 `ideas status TASK_ID IDEA_ID --full` 查看完整证据和查询记录。每个候选默认最多两轮查重，每轮最多四条查询。用 `ideas extend` 可给指定候选追加一轮。会议定位结合会议官方范围、主会论文与当前研究证据。
+
 ## 本地数据与隐私
 
 **本地保存不等于离线运行。** 检索词会发送到学术检索服务；主题、摘要、原文选段、写作指令和使用的参考模板会发送到所选模型服务。服务方的数据处理政策、使用额度与费用由你配置的后端决定。
@@ -140,6 +172,8 @@ python -m backend
 ## 结果如何校验
 
 每版详细综述固定输入快照与全局引用编号，检查论文的章节归属、正文引用以及同一论文、同一段落中的原文摘录。正文覆盖率不把参考文献列表中的条目算进去。章节和导论、讨论还会经过模型语义审校，结果与质量提示一并保存。
+
+详细综述的逐篇证据表列出任务、数据或硬件、实验条件、基线、指标、结果与局限。对于缺项或疑似冲突，系统会在可用全文中定位相关段落、HTML 表格或 PDF 页。读者可以从导出的 Markdown 核对原文位置，以及两篇论文究竟在同样条件下得出了相反结论，还是采用了不同的实验设置。
 
 这些检查提供**可追溯性**，不构成正确性的证明。检索受索引、年份、预算和服务可用性影响；摘要证据不能支持全文独有细节；模型可能误读文献。当前实现面向**本机单用户、单后端进程**，不提供账户认证，也不承诺穷尽检索或自动完成可发表的系统综述。
 

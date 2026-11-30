@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.routes import libraries, model, papers, reviews, tasks, websocket
+from backend import idea_service
+from backend.routes import ideas, libraries, model, papers, reviews, tasks, websocket
 from backend.task_manager import task_manager
 from settings import ServerSettings
 from storage import InvalidIdentifier
@@ -20,9 +21,11 @@ async def lifespan(app: FastAPI):
     from backend.review_service import recover_reviews, shutdown_reviews
 
     recover_reviews()
+    idea_service.recover_ideas()
     try:
         yield
     finally:
+        await idea_service.shutdown_ideas()
         await shutdown_reviews()
         await task_manager.shutdown()
 
@@ -37,6 +40,10 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
     )
+
+    @app.exception_handler(idea_service.IdeaError)
+    async def idea_error(request: Request, error: idea_service.IdeaError):
+        return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
 
     @app.exception_handler(InvalidIdentifier)
     async def invalid_identifier(request: Request, error: InvalidIdentifier):
@@ -57,7 +64,7 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             "incremental_output": provider != "codex",
         }
 
-    for module in (tasks, papers, reviews, libraries, model, websocket):
+    for module in (tasks, papers, reviews, ideas, libraries, model, websocket):
         app.include_router(module.router)
 
     dist = settings.frontend_dist

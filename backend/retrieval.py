@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
@@ -44,12 +44,17 @@ class _RateGate:
         self.next_at = 0.0
 
     def wait(self, deadline: float):
-        with self.lock:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not self.lock.acquire(timeout=remaining):
+            raise TimeoutError("等候检索源时超过本轮时间预算")
+        try:
             delay = max(0, self.next_at - time.monotonic())
             if time.monotonic() + delay >= deadline:
                 raise TimeoutError("检索预算已用完")
             time.sleep(delay)
             self.next_at = time.monotonic() + self.interval
+        finally:
+            self.lock.release()
 
 
 _GATES = {"arxiv": _RateGate(3.0), "openalex": _RateGate(1.0)}
@@ -165,7 +170,7 @@ def _text(entry, name: str) -> str:
     return " ".join((entry.findtext(name, default="", namespaces=ATOM) or "").split())
 
 
-def _arxiv(query: str, limit: int, year_from: int, relaxed: bool, deadline: float):
+def _arxiv(query: str, limit: int, year_from: int, relaxed: bool, deadline: float, page: int = 1):
     expression = arxiv_expression(query, year_from, relaxed=relaxed)
     if not expression:
         return [], 0, expression
@@ -174,7 +179,7 @@ def _arxiv(query: str, limit: int, year_from: int, relaxed: bool, deadline: floa
         "https://export.arxiv.org/api/query",
         {
             "search_query": expression,
-            "start": 0,
+            "start": (page - 1) * limit,
             "max_results": limit,
             "sortBy": "relevance",
             "sortOrder": "descending",
@@ -226,7 +231,9 @@ def _abstract(index: dict | None) -> str:
     return " ".join(word for _, word in sorted(words))
 
 
-def _openalex(query: str, limit: int, year_from: int, relaxed: bool, deadline: float):
+def _openalex(
+    query: str, limit: int, year_from: int, relaxed: bool, deadline: float, page: int = 1
+):
     # Its default search performs stemming; exact quoted phrases are reserved for
     # the precision pass and unquoted terms for the recall pass.
     expression = " ".join(_terms(query, True)) if relaxed else query
@@ -236,8 +243,17 @@ def _openalex(query: str, limit: int, year_from: int, relaxed: bool, deadline: f
         ): expression,
         "filter": f"from_publication_date:{year_from}-01-01",
         "per-page": min(100, limit),
-        "select": "id,doi,title,publication_date,authorships,abstract_inverted_index,locations,primary_location,cited_by_count,referenced_works,is_retracted",
+        "page": page,
     }
+    works, total = _openalex_works(params, deadline)
+    return [_openalex_paper(work, query) for work in works], total, expression
+
+
+def _openalex_works(params, deadline):
+    params["select"] = (
+        "id,doi,title,publication_date,authorships,abstract_inverted_index,locations,"
+        "primary_location,cited_by_count,referenced_works,is_retracted"
+    )
     if os.getenv("OPENALEX_API_KEY"):
         params["api_key"] = os.environ["OPENALEX_API_KEY"]
     response = _get("openalex", "https://api.openalex.org/works", params, deadline)
@@ -247,8 +263,7 @@ def _openalex(query: str, limit: int, year_from: int, relaxed: bool, deadline: f
         raise SourceError("OpenAlex 返回无法解析的 JSON") from exc
     if not isinstance(data.get("results"), list) or "count" not in data.get("meta", {}):
         raise SourceError("OpenAlex 响应缺少结果元数据")
-    papers = [_openalex_paper(work, query) for work in data["results"]]
-    return papers, int(data["meta"]["count"]), expression
+    return data["results"], int(data["meta"]["count"])
 
 
 def _openalex_paper(work, query):
@@ -284,13 +299,16 @@ def _openalex_paper(work, query):
     }
 
 
-def retrieve_queries(queries, limit=30, year_from=2020, *, sources=None, budget_seconds=180):
+def retrieve_queries(
+    queries, limit=30, year_from=2020, *, sources=None, budget_seconds=180, max_pages=1
+):
     """Search each query independently; return partial results plus honest diagnostics.
 
-    The quota is per source/query. A bounded relaxed pass supplements sparse exact
+    The page size is per source/query. A bounded relaxed pass supplements sparse exact
     matches. Full-budget searches spanning earlier years additionally reserve up
     to ten hits per query/source for the current calendar year, so older highly
-    ranked work cannot consume the entire quota. The original quota is unchanged.
+    ranked work cannot consume the entire quota. Additional pages are fetched round-robin
+    after all first pages, within the same deadline. The recent supplement stays at ten.
     It never drops a concept or widens the requested year range.
     """
     unique_queries = {}
@@ -301,13 +319,87 @@ def retrieve_queries(queries, limit=30, year_from=2020, *, sources=None, budget_
     queries = list(unique_queries.values())
     sources = tuple(sources or ("arxiv", "openalex"))
     limit = max(1, min(int(limit), 100))
-    deadline = time.monotonic() + budget_seconds
+    max_pages = max(1, min(int(max_pages), 3))
+    deadline = time.monotonic() + min(180, budget_seconds)
     current_year = datetime.now(timezone.utc).year
     supplement_recent = limit >= 20 and int(year_from) < current_year
 
     def run_source(source):
         papers, diagnostics = [], []
+        continuations = deque()
         disabled = ""
+
+        def read_page(record, page_size, seen, page):
+            nonlocal disabled
+            query, variant, year = record["query"], record["variant"], record["year_from"]
+            context = {"source": source, "query": query, "variant": variant, "year_from": year}
+            if disabled or time.monotonic() >= deadline:
+                diagnostics.append(
+                    {
+                        **context,
+                        "page": page,
+                        "status": "skipped",
+                        "count": 0,
+                        "error": disabled or "本轮检索时间预算已用完",
+                    }
+                )
+                return None
+            try:
+                fetch = {"arxiv": _arxiv, "openalex": _openalex}[source]
+                args = (query, page_size, year, variant == "relaxed", deadline)
+                found, total, effective = fetch(*args, page=page) if page > 1 else fetch(*args)
+            except (
+                SourceError,
+                TimeoutError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+            ) as exc:
+                diagnostics.append(
+                    {
+                        **context,
+                        "page": page,
+                        "status": "error",
+                        "count": 0,
+                        "error": str(exc)[:240],
+                    }
+                )
+                if isinstance(exc, TimeoutError) or getattr(exc, "blocked", False):
+                    disabled = str(exc)
+                return None
+
+            appended = 0
+            for paper in found:
+                identity = paper.get("paper_id") or paper.get("title")
+                if identity and identity in seen:
+                    continue
+                if identity:
+                    seen.add(identity)
+                papers.append({**paper, "retrieval_provenance": [{**context, "page": page}]})
+                appended += 1
+            count = record.get("count", 0) + appended
+            record.update(
+                effective_query=effective,
+                status="success" if count else "empty",
+                count=count,
+                total=total,
+                truncated=count < total,
+                pages_fetched=page,
+                page_size=page_size,
+            )
+            if page == 1:
+                diagnostics.append(record)
+            if (
+                variant != "recent"
+                and page < max_pages
+                and page * page_size < total
+                and appended
+                and len(found) == page_size
+            ):
+                continuations.append((record, page_size, seen, page + 1))
+            return len(found)
+
         for query in queries:
             if disabled or time.monotonic() >= deadline:
                 diagnostics.append(
@@ -320,77 +412,27 @@ def retrieve_queries(queries, limit=30, year_from=2020, *, sources=None, budget_
                     }
                 )
                 continue
-            passes = [("exact", False, year_from, limit), ("relaxed", True, year_from, limit)]
+            passes = [("exact", year_from, limit), ("relaxed", year_from, limit)]
             if supplement_recent:
-                passes.append(("recent", False, current_year, min(10, limit)))
-            skip_relaxed = False
-            for variant, relaxed, pass_year, pass_limit in passes:
+                passes.append(("recent", current_year, min(10, limit)))
+            skip_relaxed = _terms(query, True) == _terms(query, False)
+            for variant, pass_year, page_size in passes:
                 if variant == "relaxed" and skip_relaxed:
                     continue
-                if disabled or time.monotonic() >= deadline:
-                    diagnostics.append(
-                        {
-                            "source": source,
-                            "query": query,
-                            "variant": variant,
-                            "year_from": pass_year,
-                            "status": "skipped",
-                            "count": 0,
-                            "error": disabled or "本轮检索时间预算已用完",
-                        }
-                    )
-                    continue
-                try:
-                    fetch = {"arxiv": _arxiv, "openalex": _openalex}[source]
-                    found, total, effective = fetch(query, pass_limit, pass_year, relaxed, deadline)
-                    provenance = {
-                        "source": source,
-                        "query": query,
-                        "variant": variant,
-                        "year_from": pass_year,
-                    }
-                    for paper in found:
-                        paper["retrieval_provenance"] = [provenance]
-                    papers.extend(found)
-                    diagnostics.append(
-                        {
-                            "source": source,
-                            "query": query,
-                            "effective_query": effective,
-                            "variant": variant,
-                            "year_from": pass_year,
-                            "status": "success" if found else "empty",
-                            "count": len(found),
-                            "total": total,
-                            "truncated": total > len(found),
-                        }
-                    )
-                    if variant == "exact":
-                        skip_relaxed = len(found) >= pass_limit or _terms(query, True) == _terms(
-                            query, False
-                        )
-                except (
-                    SourceError,
-                    TimeoutError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    AttributeError,
-                ) as exc:
-                    diagnostics.append(
-                        {
-                            "source": source,
-                            "query": query,
-                            "variant": variant,
-                            "year_from": pass_year,
-                            "status": "error",
-                            "count": 0,
-                            "error": str(exc)[:240],
-                        }
-                    )
-                    if isinstance(exc, TimeoutError) or getattr(exc, "blocked", False):
-                        disabled = str(exc)
+                record = {
+                    "source": source,
+                    "query": query,
+                    "variant": variant,
+                    "year_from": pass_year,
+                }
+                fetched = read_page(record, page_size, set(), 1)
+                if fetched is None:
                     break
+                if variant == "exact" and fetched >= page_size:
+                    skip_relaxed = True
+
+        while continuations:
+            read_page(*continuations.popleft())
         return papers, diagnostics
 
     if not queries:
@@ -409,13 +451,44 @@ def retrieve_queries(queries, limit=30, year_from=2020, *, sources=None, budget_
 
 
 def _openalex_id(value):
-    match = re.fullmatch(r"(?:https?://openalex\.org/)?(W\d+)", str(value or ""), re.I)
+    match = re.fullmatch(
+        r"(?:https?://openalex\.org/)?(W[0-9]{1,20})", str(value or "").strip(), re.I
+    )
     return match.group(1).upper() if match else None
 
 
-def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60):
+def _seed_id(paper):
+    return _openalex_id(paper.get("openalex_id")) or _openalex_id(paper.get("paper_id"))
+
+
+def _citation_seeds(seed_papers, selected):
+    seeds = []
+    seen_seeds = set()
+    for paper in seed_papers:
+        score = paper.get("relevance_score")
+        if paper.get("is_retracted"):
+            continue
+        if not selected and (
+            not isinstance(score, (int, float))
+            or isinstance(score, bool)
+            or score < 4
+            or paper.get("screening_status", "included") != "included"
+        ):
+            continue
+        identity = str(
+            _seed_id(paper) or paper.get("paper_id") or paper.get("title") or ""
+        ).casefold()
+        if not identity or identity in seen_seeds:
+            continue
+        seeds.append(paper)
+        seen_seeds.add(identity)
+    return seeds
+
+
+def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60, *, selected=False):
     """One bounded backward-citation hop from genuinely included seed papers.
 
+    Explicitly selected prior-art neighbors need no topic relevance score.
     Rank references by the number of distinct included seeds citing them. Fetch
     at most 60 real OpenAlex IDs in one API request and return at most 20 papers.
     No title guessing, citation recursion, or benchmark identities are involved.
@@ -426,26 +499,8 @@ def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60):
         raise ValueError("检索起始年份必须介于 1900 和 2100")
     limit = max(1, min(int(limit), 20))
     deadline = time.monotonic() + budget_seconds
-    seeds = []
-    seen_seeds = set()
-    for paper in seed_papers:
-        score = paper.get("relevance_score")
-        if (
-            not isinstance(score, (int, float))
-            or isinstance(score, bool)
-            or score < 4
-            or paper.get("is_retracted")
-            or paper.get("screening_status", "included") != "included"
-        ):
-            continue
-        identity = str(
-            paper.get("openalex_id") or paper.get("paper_id") or paper.get("title") or ""
-        ).casefold()
-        if not identity or identity in seen_seeds:
-            continue
-        seeds.append(paper)
-        seen_seeds.add(identity)
-    seed_ids = {_openalex_id(p.get("openalex_id") or p.get("paper_id")) for p in seeds}
+    seeds = _citation_seeds(seed_papers, selected)
+    seed_ids = {_seed_id(p) for p in seeds}
     counts = Counter()
     parents = {}
     with_references = 0
@@ -487,16 +542,11 @@ def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60):
     params = {
         "filter": effective,
         "per-page": len(selected_ids),
-        "select": "id,doi,title,publication_date,authorships,abstract_inverted_index,locations,primary_location,cited_by_count,referenced_works,is_retracted",
     }
-    if os.getenv("OPENALEX_API_KEY"):
-        params["api_key"] = os.environ["OPENALEX_API_KEY"]
     try:
-        data = _get("openalex", "https://api.openalex.org/works", params, deadline).json()
-        if not isinstance(data.get("results"), list) or "count" not in data.get("meta", {}):
-            raise SourceError("OpenAlex 引用查询响应缺少结果元数据")
+        works, total = _openalex_works(params, deadline)
         papers = []
-        for work in data["results"]:
+        for work in works:
             ref = _openalex_id(work.get("id"))
             if ref not in selected_ids:
                 continue
@@ -526,7 +576,7 @@ def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60):
         diagnostic.update(
             status="success" if returned else "empty",
             count=len(returned),
-            total=int(data["meta"]["count"]),
+            total=total,
             fetched_count=len(papers),
             truncated=len(counts) > len(selected_ids) or len(papers) > limit,
         )
@@ -539,3 +589,91 @@ def retrieve_references(seed_papers, year_from, limit=20, budget_seconds=60):
     except (SourceError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
         diagnostic.update(status="error", error=str(exc)[:240])
         return SearchResults(diagnostics=[diagnostic], warnings=[f"OpenAlex 引用补检失败：{exc}"])
+
+
+def retrieve_citing_works(seed_papers, year_from, limit=20, budget_seconds=60, *, selected=False):
+    """Find recent works citing included seeds, verifying each returned edge.
+
+    Choose up to 20 identified seeds in input order. Among the latest 100
+    citing works, prioritize those citing multiple seeds, then newer works.
+    """
+    year_from = int(year_from)
+    if not 1900 <= year_from <= 2100:
+        raise ValueError("检索起始年份必须介于 1900 和 2100")
+    limit = max(1, min(int(limit), 20))
+    deadline = time.monotonic() + budget_seconds
+    seeds = _citation_seeds(seed_papers, selected)
+    known_ids = [key for p in seeds if (key := _seed_id(p))]
+    requested = known_ids[:20]
+    diagnostic = {
+        "source": "openalex",
+        "query": "forward citation search",
+        "variant": "citing",
+        "year_from": year_from,
+        "seed_count": len(seeds),
+        "seeds_with_openalex_id": len(known_ids),
+        "requested_seed_count": len(requested),
+        "count": 0,
+    }
+    if not requested:
+        diagnostic.update(status="no_seed_ids", total=0, truncated=False)
+        return SearchResults(
+            diagnostics=[diagnostic],
+            warnings=["缺少有效的 OpenAlex 种子论文 ID，未执行前向引用检索。"],
+        )
+    effective = f"cites:{'|'.join(requested)},from_publication_date:{year_from}-01-01"
+    diagnostic["effective_query"] = effective
+    params = {"filter": effective, "per-page": 100, "sort": "publication_date:desc"}
+    try:
+        works, total = _openalex_works(params, deadline)
+        papers = []
+        seen = set(known_ids)
+        unverified = 0
+        for work in works:
+            identifier = _openalex_id(work.get("id"))
+            date = str(work.get("publication_date") or "")
+            if not identifier or identifier in seen or work.get("is_retracted"):
+                continue
+            if not date[:4].isdigit() or int(date[:4]) < year_from:
+                continue
+            refs = {_openalex_id(value) for value in (work.get("referenced_works") or [])}
+            cites = [key for key in requested if key in refs]
+            if not cites:
+                unverified += 1
+                continue
+            paper = _openalex_paper(work, diagnostic["query"])
+            paper["cites_seeds"] = cites
+            paper["retrieval_provenance"] = [
+                {
+                    "source": "openalex",
+                    "variant": "citing",
+                    "query": diagnostic["query"],
+                    "year_from": year_from,
+                    "cited_seed_ids": cites,
+                }
+            ]
+            papers.append(paper)
+            seen.add(identifier)
+        papers.sort(key=lambda p: (len(p["cites_seeds"]), p["published_date"]), reverse=True)
+        returned = papers[:limit]
+        diagnostic.update(
+            status="success" if returned else "empty",
+            total=total,
+            count=len(returned),
+            fetched_count=len(works),
+            unverified_count=unverified,
+            truncated=len(known_ids) > len(requested) or total > len(works) or len(papers) > limit,
+        )
+        warnings = []
+        if unverified:
+            warnings.append(f"{unverified} 篇前向引用候选缺少可核对的种子引用，已略过。")
+            if not returned:
+                diagnostic["status"] = "unverified"
+        if diagnostic["truncated"]:
+            warnings.append("前向补检达到种子或返回数量上限，尚有引用网络未经检查。")
+        if len(known_ids) < len(seeds):
+            warnings.append(f"仅 {len(known_ids)}/{len(seeds)} 篇种子论文有有效的 OpenAlex ID。")
+        return SearchResults(returned, diagnostics=[diagnostic], warnings=warnings)
+    except (SourceError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        diagnostic.update(status="error", error=str(exc)[:240])
+        return SearchResults(diagnostics=[diagnostic], warnings=[f"OpenAlex 前向补检失败：{exc}"])

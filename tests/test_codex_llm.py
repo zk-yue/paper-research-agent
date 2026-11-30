@@ -116,6 +116,30 @@ class CodexBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CODEX_REASONING_EFFORT"):
             self.backend(reasoning_effort="unsupported")
 
+    def test_idea_model_override_is_scoped_to_ideas(self):
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "codex",
+                "CODEX_CLI_PATH": str(self.binary),
+                "CODEX_MODEL": "search-model",
+                "CODEX_REASONING_EFFORT": "medium",
+                "CODEX_IDEA_MODEL": "idea-model",
+                "CODEX_IDEA_REASONING_EFFORT": "high",
+            },
+        ):
+            idea = get_llm(for_ideas=True)
+            search = get_llm()
+            self.assertEqual((idea.model, idea.reasoning_effort), ("idea-model", "high"))
+            self.assertEqual((search.model, search.reasoning_effort), ("search-model", "medium"))
+            with patch.dict(
+                os.environ, {"CODEX_IDEA_MODEL": "", "CODEX_IDEA_REASONING_EFFORT": ""}
+            ):
+                inherited = get_llm(for_ideas=True)
+                self.assertEqual(
+                    (inherited.model, inherited.reasoning_effort), ("search-model", "medium")
+                )
+
     def test_stream_returns_a_single_completed_message_chunk(self):
         chunks = list(self.backend().stream("你好"))
         self.assertEqual(len(chunks), 1)

@@ -214,6 +214,7 @@ def merge_paper_metadata(existing: Dict, incoming: Dict) -> Dict:
             "relevance_evidence",
             "screening_status",
             "matched_directions",
+            "coverage_signals",
         ):
             if field in verdict:
                 merged[field] = verdict[field]
@@ -237,7 +238,13 @@ def merge_paper_metadata(existing: Dict, incoming: Dict) -> Dict:
             source for source in ("arxiv", "openalex", "google_scholar") if source in sources
         )
 
-    for field in ("matched_queries", "retrieval_provenance", "referenced_works", "citation_from"):
+    for field in (
+        "matched_queries",
+        "retrieval_provenance",
+        "referenced_works",
+        "citation_from",
+        "cites_seeds",
+    ):
         values = []
         for paper in (existing, incoming):
             for value in paper.get(field) or []:
@@ -567,6 +574,8 @@ def search_papers_per_query(
     year_from: int = 2025,
     gs_query_count: int = 3,
     max_workers: int = 4,
+    *,
+    max_pages: int = 1,
 ) -> List[Dict]:
     """Return list-compatible papers with ``diagnostics`` and ``warnings`` attributes.
 
@@ -574,7 +583,7 @@ def search_papers_per_query(
     public APIs use source-specific rate limits rather than parallel arXiv calls.
     """
     return _normalized_results(
-        retrieve_queries(queries, max_results_per_query, year_from), year_from
+        retrieve_queries(queries, max_results_per_query, year_from, max_pages=max_pages), year_from
     )
 
 
@@ -745,6 +754,14 @@ def format_papers_for_prompt(
             lines.append(f"- **摘要**: {abstract_cn}")
         if p.get("relevance_evidence"):
             lines.append(f"- **筛选原文证据**: {p['relevance_evidence']}")
+        signals = p.get("coverage_signals") or {}
+        for key, label in (
+            ("method", "方法"),
+            ("baseline", "比较基线"),
+            ("counterexample", "反例或失效条件"),
+        ):
+            if signals.get(key):
+                lines.append(f"- **{label}原文**: {signals[key]}")
         if p.get("relevance_reason"):
             lines.append(f"- **相关性判断**: {p['relevance_reason']}")
         # Include extracted PDF text if available

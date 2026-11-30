@@ -554,7 +554,7 @@ def _heading(line: str) -> str | None:
     return None
 
 
-def _source_passages(record: dict) -> list[dict]:
+def _source_passages(record: dict, *, reread_pdf: bool = False) -> list[dict]:
     prefix = f"R{int(record['citation_id']):03d}"
     passages = [
         {
@@ -627,12 +627,14 @@ def _source_passages(record: dict) -> list[dict]:
             if kind == "abstract" and record.get("abstract"):
                 continue
             for chunk in _chunks(text):
-                if len(chunk.strip()) < 80:
+                # A results table on a separate PDF page can be only a few
+                # words/numbers. Preserve established IDs for ordinary chapters.
+                if len(chunk.strip()) < (12 if reread_pdf else 80):
                     continue
                 number += 1
                 passages.append(
                     {
-                        "id": f"{prefix}-p{page['page']}-{number}",
+                        "id": f"{prefix}-{'rp' if reread_pdf else 'p'}{page['page']}-{number}",
                         "page": page["page"],
                         "text": chunk,
                         "kind": kind,
@@ -723,6 +725,8 @@ def prepare_evidence(
     paper_indices: list[int],
     on_progress: Callable[[dict], None] | None = None,
     cancel_event=None,
+    *,
+    evidence_cache: Path | None = None,
 ) -> list[dict]:
     """Prepare HTML-first source material without mutating the task or cards.
 
@@ -737,7 +741,7 @@ def prepare_evidence(
     ):
         raise ValueError("Paper selection contains duplicate or invalid indices")
     root = get_task_root(task["id"], task.get("keywords"))
-    cache_dir = root / "review_evidence"
+    cache_dir = evidence_cache if evidence_cache is not None else root / "review_evidence"
     cache_dir.mkdir(parents=True, exist_ok=True)
     screening = (task.get("results") or {}).get("screening") or {}
     originals = [
@@ -867,3 +871,68 @@ def prepare_evidence(
                 }
             )
     return result
+
+
+def reread_passages(record: dict, queries: list[str], limit: int = 4) -> list[dict]:
+    """Look up targeted original paragraphs, HTML table rows, or PDF page spans."""
+    if record["source_level"] != "fulltext" or not queries or limit <= 0:
+        return []
+    if record.get("source_format") == "html":
+        # The HTML cache retains paragraph boundaries and flattened table cells.
+        # Read blocks here rather than searching the initial, topic-ranked excerpts.
+        source = _read_json(Path(record["source_cache_path"])) or {}
+        if source.get("source_hash") != record["source_hash"]:
+            return []
+        candidates = []
+        for n, segment in enumerate(source.get("segments", []), 1):
+            if segment["kind"] in {"abstract", "related_work"}:
+                continue
+            for block_no, block in enumerate(segment["text"].split("\n\n"), 1):
+                for chunk_no, chunk in enumerate(_chunks(block), 1):
+                    candidates.append(
+                        {
+                            "id": f"R{record['citation_id']:03d}-h{n}-b{block_no}-{chunk_no}",
+                            "page": None,
+                            "text": chunk,
+                            "kind": segment["kind"],
+                            "section": segment["section"],
+                            "anchor": segment["anchor"],
+                            "url": segment["url"],
+                        }
+                    )
+    else:
+        candidates = [
+            p
+            for p in _source_passages(record, reread_pdf=True)
+            if p["kind"] not in {"abstract", "related_work"}
+        ]
+    if not candidates:
+        return []
+
+    texts = [_normalized(p["text"]) for p in candidates]
+    rankings = []
+    for query in queries:
+        terms = _query_terms(query)
+        ranked = []
+        for i, (p, text) in enumerate(zip(candidates, texts, strict=True)):
+            hits = sum(min(text.count(term), 2) for term in terms)
+            if hits:
+                ranked.append(
+                    (
+                        hits,
+                        int(p["kind"] in {"method", "experiment", "limitation"}),
+                        int(" | " in text),
+                        i,
+                    )
+                )
+        rankings.append([entry[-1] for entry in sorted(ranked, reverse=True)[:limit]])
+    # Each diagnostic gets a chance to surface its best match. A source without
+    # a matching paragraph stays explicitly unverified.
+    chosen = []
+    for rank in range(limit):
+        for ranking in rankings:
+            if len(ranking) > rank and ranking[rank] not in chosen:
+                chosen.append(ranking[rank])
+                if len(chosen) == limit:
+                    return [candidates[i] for i in chosen]
+    return [candidates[i] for i in chosen]

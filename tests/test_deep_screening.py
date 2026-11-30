@@ -197,6 +197,79 @@ def test_coverage_cannot_claim_sufficient_without_real_direction_evidence():
     assert result["coverage_sufficient"] is False
 
 
+def test_verified_failure_drives_followup_before_the_last_planned_queries(monkeypatch):
+    failure = "Memory retrieval fails after the object changes location."
+    paper = {"title": "Robot memory under displacement", "abstract": failure}
+    plan = {
+        "seed_queries": [f"robot memory query {i}" for i in range(18)],
+        "sub_directions": ["memory"],
+    }
+    monkeypatch.setattr(deep, "understand_topic", AsyncMock(return_value=plan))
+    search = AsyncMock(side_effect=[[paper], []])
+    monkeypatch.setattr(deep, "_run_search", search)
+    monkeypatch.setattr(deep, "_run_reference_search", AsyncMock(return_value=[]))
+    monkeypatch.setattr(deep, "generate_deep_summary", AsyncMock(return_value="Summary"))
+    followup = "robot memory displacement baseline"
+
+    async def invoke(messages):
+        if messages[0].content == deep.RELEVANCE_WITH_REASON_SYSTEM:
+            return response(
+                [
+                    {
+                        **decision("p0", failure),
+                        "coverage_signals": {
+                            "counterexample": failure,
+                            "baseline": "A baseline never mentioned by the authors.",
+                        },
+                    }
+                ]
+            )
+        assert messages[0].content == deep.COVERAGE_REVIEW_SYSTEM
+        assert '"counterexample": {"count": 1' in messages[1].content
+        assert '"baseline": {"count": 0' in messages[1].content
+        assert failure in messages[1].content
+        return response({"coverage_sufficient": False, "next_queries": [followup]})
+
+    result = asyncio.run(
+        deep.run_deep_search(
+            topic="robot memory",
+            year_from=2020,
+            max_rounds=2,
+            quick_mode=False,
+            llm_invoke=invoke,
+            set_step=Mock(),
+            is_cancelled=lambda: False,
+            log=[],
+        )
+    )
+    direction = result["iteration_log"][0]["direction_progress"][0]
+    assert direction["counterexample"]["examples"] == [{"title": paper["title"], "quote": failure}]
+    assert direction["baseline"]["count"] == 0
+    assert followup in search.await_args_list[1].args[0]
+    assert search.await_args_list[1].args[-1] == 3
+
+
+def test_forward_citations_survive_backward_source_failure(monkeypatch):
+    from backend.retrieval import SearchResults
+
+    forward = SearchResults(
+        [{"title": "A follow-up replication", "cites_seeds": ["W123"]}],
+        diagnostics=[{"variant": "citing", "status": "success", "count": 1}],
+    )
+    monkeypatch.setattr(deep, "retrieve_references", Mock(side_effect=TimeoutError()))
+    fetch = Mock(return_value=forward)
+    monkeypatch.setattr(deep, "retrieve_citing_works", fetch)
+    seed = {"title": "Original experiment", "openalex_id": "W123", "relevance_score": 5}
+    results = asyncio.run(deep._run_reference_search([seed], 2020))
+    fetch.assert_called_once_with([seed], 2020, limit=20, budget_seconds=60)
+    assert results[0]["cites_seeds"] == ["W123"]
+    assert [(row["variant"], row["status"]) for row in results.diagnostics] == [
+        ("references", "error"),
+        ("citing", "success"),
+    ]
+    assert results.warnings
+
+
 def test_bad_topic_plan_retried_without_chinese_search_fallback():
     invoke = AsyncMock(
         side_effect=[

@@ -3,13 +3,15 @@ import SearchPlan from '../components/task-detail/SearchPlan'
 import PaperAbstract from '../components/task-detail/PaperAbstract'
 import StatusBadge from '../components/ui/StatusBadge'
 import { filterPapers, toggleVisibleSelection, downloadCounts } from '../lib/research'
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import SimpleMarkdown from '../components/ui/MarkdownContent'
 import ReviewWorkspace from '../components/task-detail/ReviewWorkspace'
 import { fetchTask, cancelTask, retryTask, subscribeWs, downloadPapers, listDownloadedPapers, fetchPromptLog, deletePromptLogEntry } from '../api/client'
 import type { TaskInfo, WsMessage, StepInfo, PromptLogEntry } from '../api/types'
 import { taskTabFromSearch, searchWithTaskTab, type TaskTab } from '../lib/task-navigation'
+
+const IdeaWorkspace = lazy(() => import('../components/task-detail/IdeaWorkspace'))
 
 const STEP_ICONS: Record<string, string> = {
   pending: '○',
@@ -262,6 +264,7 @@ export default function TaskDetail() {
     { key: 'progress', label: '执行进度' },
     { key: 'papers', label: '论文列表' },
     { key: 'results', label: '结果' },
+    { key: 'ideas', label: '研究构思' },
     { key: 'review', label: '综述撰写' },
     { key: 'prompt', label: 'Prompt' },
     { key: 'log', label: '日志' },
@@ -488,7 +491,7 @@ export default function TaskDetail() {
                   {allVisibleSelected ? '取消当前选择' : '全选当前结果'}
                 </button>
                 <span className="text-sm text-gray-400">
-                  下载已选 {selectedPapers.size}/{task.papers?.length || 0}
+                  已选 {selectedPapers.size}/{task.papers?.length || 0}
                 </span>
                 <span className="text-gray-300">|</span>
                 <span className="text-sm text-purple-500 font-medium">
@@ -496,6 +499,7 @@ export default function TaskDetail() {
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
+              <button className="btn-secondary" disabled={isRunning || !selectedPapers.size} onClick={() => setTab('ideas')}>用所选论文构思</button>
               <button className="btn-secondary" disabled={!selectedPapers.size} onClick={() => { setReviewSelected(new Set(selectedPapers)); setTab('review') }}>用所选论文撰写综述</button>
               <button
                 onClick={handleDownloadSelected}
@@ -566,6 +570,7 @@ export default function TaskDetail() {
                       )}
                       {paper.relevance_evidence && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer">筛选依据（摘要原文）</summary><blockquote className="mt-2 border-l-2 border-blue-200 pl-3 leading-relaxed">{paper.relevance_evidence}</blockquote></details>}
                       {!!paper.citation_from?.length && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer">引用来源 · {paper.citation_from.length} 篇</summary><ul className="mt-2 space-y-1">{paper.citation_from.map((parent, i) => <li key={i}>{parent.title || parent.paper_id || parent.openalex_id}</li>)}</ul></details>}
+                      {!!paper.cites_seeds?.length && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer">这篇后续工作引用了哪些种子论文</summary><ul className="mt-2 space-y-1">{paper.cites_seeds.map(id => <li key={id}><a href={`https://openalex.org/${encodeURIComponent(id)}`} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">{id}</a></li>)}</ul></details>}
                       {!!paper.matched_queries?.length && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer">命中的查询词 · {paper.matched_queries.length}</summary><ul className="mt-2 space-y-1">{paper.matched_queries.map((query, i) => <li key={i}>{query}</li>)}</ul></details>}
                       <div className="flex flex-wrap gap-2 mt-2">
                         {paper.paper_id && downloadedTitles.has(paper.paper_id) && (
@@ -641,6 +646,10 @@ export default function TaskDetail() {
           )}
         </div>
       )}
+
+      {tab === 'ideas' && <Suspense fallback={<p className="text-sm text-slate-500">正在打开研究构思…</p>}>
+        <IdeaWorkspace task={task} selectedPapers={selectedPapers} onSelectPapers={() => setTab('papers')} />
+      </Suspense>}
 
       {tab === 'results' && (
         <div>

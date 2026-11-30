@@ -20,6 +20,7 @@ export interface PaperInfo {
   relevance_match_scope?: string;
   relevance_evidence?: string;
   matched_queries?: string[];
+  cites_seeds?: string[];
   citation_from?: Array<{ title?: string; paper_id?: string | null; openalex_id?: string | null }>;
 }
 

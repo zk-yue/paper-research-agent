@@ -27,6 +27,7 @@ dependencies = [
   "langchain-openai>=0.2,<2",
   "python-dotenv>=1,<2",
   "paper-search-mcp==0.1.4",
+  "beautifulsoup4>=4.12,<5",
   "rich>=13,<15",
   "pypdf>=5,<7",
   "requests>=2.32,<3",
@@ -44,11 +45,12 @@ Issues = "https://github.com/zk-yue/paper-research-agent/issues"
 
 [project.scripts]
 paper-research = "cli:main"
+paper-research-client = "research_client:main"
 paper-research-server = "backend.server:main"
 
 [tool.setuptools]
 include-package-data = false
-py-modules = ["cli", "codex_llm", "extract_papers", "graph", "history", "llm", "main", "manage_papers", "paper_config", "settings", "state", "storage", "tools"]
+py-modules = ["cli", "codex_llm", "extract_papers", "graph", "history", "llm", "main", "manage_papers", "paper_config", "research_client", "settings", "state", "storage", "tools"]
 
 [tool.setuptools.packages.find]
 include = ["backend*", "agents*"]

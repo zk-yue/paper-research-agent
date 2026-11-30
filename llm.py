@@ -18,17 +18,22 @@ def model_metadata(model) -> dict:
     }
 
 
-def get_llm():
+def get_llm(*, for_ideas=False):
     """Return the configured model backend with invoke() and stream() support."""
     provider = os.getenv("LLM_PROVIDER", "openai").strip().lower()
     if provider == "codex":
         from codex_llm import CodexCLIChat
 
+        model = os.getenv("CODEX_MODEL")
+        effort = os.getenv("CODEX_REASONING_EFFORT")
+        if for_ideas:
+            model = os.getenv("CODEX_IDEA_MODEL") or model
+            effort = os.getenv("CODEX_IDEA_REASONING_EFFORT") or effort
         return CodexCLIChat(
             binary=os.getenv("CODEX_CLI_PATH", "codex"),
-            model=os.getenv("CODEX_MODEL") or None,
+            model=model or None,
             timeout=float(os.getenv("CODEX_TIMEOUT", "300")),
-            reasoning_effort=os.getenv("CODEX_REASONING_EFFORT") or None,
+            reasoning_effort=effort or None,
         )
     if provider != "openai":
         raise ValueError("LLM_PROVIDER must be 'openai' or 'codex'.")

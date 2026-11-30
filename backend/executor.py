@@ -443,6 +443,7 @@ def _papers_to_task_payload(sorted_papers: list) -> list[PaperInfo]:
                     "relevance_match_scope": p.get("relevance_match_scope"),
                     "relevance_evidence": p.get("relevance_evidence"),
                     "citation_from": p.get("citation_from") or [],
+                    "cites_seeds": p.get("cites_seeds") or [],
                     "matched_queries": p.get("matched_queries")
                     or ([p["matched_query"]] if p.get("matched_query") else []),
                 }

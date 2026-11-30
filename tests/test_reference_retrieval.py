@@ -83,3 +83,79 @@ def test_reference_source_failure_is_preserved(monkeypatch):
     assert result == []
     assert result.diagnostics[0]["status"] == "error"
     assert "403" in result.warnings[0]
+
+
+def test_explicit_prior_art_selection_excludes_retracted_and_needs_no_topic_score(monkeypatch):
+    papers = [
+        {"title": "Prior art", "referenced_works": ["W1"]},
+        {"title": "Retracted", "is_retracted": True, "referenced_works": ["W2"]},
+    ]
+    fetch = Mock()
+    fetch.return_value.json.return_value = {"meta": {"count": 1}, "results": [work("W1")]}
+    monkeypatch.setattr(retrieval, "_get", fetch)
+    assert not retrieval.retrieve_references(papers, 1900)
+    fetch.assert_not_called()
+    result = retrieval.retrieve_references(papers, 1900, selected=True)
+    assert result[0]["title"] == "Paper W1"
+    assert result.diagnostics[0]["seed_count"] == 1
+
+
+def test_forward_citations_require_real_edges_and_filter_at_source(monkeypatch):
+    papers = [
+        seed("https://openalex.org/W1", []),
+        seed("W2", []),
+        seed("W1", []),
+        seed("Arxiv-only", []),
+        seed("W3", [], score=1),
+    ]
+    works = [
+        {**work("W9"), "referenced_works": ["W2"]},
+        {**work("W7", 2021), "referenced_works": ["https://openalex.org/W1", "W2"]},
+        {**work("W8", 2010), "referenced_works": ["W2"]},
+        {**work("W1"), "referenced_works": ["W2"]},
+        {**work("W10"), "is_retracted": True, "referenced_works": ["W1"]},
+        {**work("W11"), "referenced_works": ["W100"]},
+        {**work("W12"), "publication_date": None, "referenced_works": ["W2"]},
+    ]
+    fetch = Mock(return_value=Mock(json=lambda: {"meta": {"count": 1245}, "results": works}))
+    monkeypatch.setattr(retrieval, "_get", fetch)
+    monkeypatch.setenv("OPENALEX_API_KEY", "private-test-value")
+    result = retrieval.retrieve_citing_works(papers, 2021)
+    params = fetch.call_args.args[2]
+    assert params["filter"] == "cites:W1|W2,from_publication_date:2021-01-01"
+    assert params["sort"] == "publication_date:desc"
+    (row,) = result.diagnostics
+    assert (row["seed_count"], row["requested_seed_count"], row["unverified_count"]) == (3, 2, 1)
+    assert row["truncated"] and row["total"] == 1245
+    assert "private-test-value" not in str(result.diagnostics) + str(result.warnings)
+    assert [p["title"] for p in result] == ["Paper W7", "Paper W9"]
+    assert result[0]["cites_seeds"] == ["W1", "W2"]
+    (edge,) = result[0]["retrieval_provenance"]
+    assert edge["variant"] == "citing" and edge["cited_seed_ids"] == ["W1", "W2"]
+
+
+def test_forward_citations_bound_selected_seeds_and_output(monkeypatch):
+    seeds = [{"paper_id": f"W{i}"} for i in range(1, 41)]
+    works = [{**work(f"W{i}"), "referenced_works": ["W2"]} for i in range(101, 151)]
+    fetch = Mock(return_value=Mock(json=lambda: {"meta": {"count": 50}, "results": works}))
+    monkeypatch.setattr(retrieval, "_get", fetch)
+    result = retrieval.retrieve_citing_works(seeds, 2021, limit=90, selected=True)
+    assert result.diagnostics[0]["requested_seed_count"] == 20
+    assert result.diagnostics[0]["seeds_with_openalex_id"] == 40
+    assert result.diagnostics[0]["truncated"] and len(result) == 20
+
+
+def test_forward_missing_ids_empty_results_unverified_and_errors_are_distinct(monkeypatch):
+    fetch = Mock(return_value=Mock(json=lambda: {"meta": {"count": 0}, "results": []}))
+    monkeypatch.setattr(retrieval, "_get", fetch)
+    papers = [seed("W1|W2", []), seed("https://example.org/W3", []), seed("W2,filter:x", [])]
+    assert retrieval.retrieve_citing_works(papers, 2021).diagnostics[0]["status"] == "no_seed_ids"
+    fetch.assert_not_called()
+    papers = [seed("W3", [])]
+    assert retrieval.retrieve_citing_works(papers, 2021).diagnostics[0]["status"] == "empty"
+    fetch.return_value.json = lambda: {"meta": {"count": 1}, "results": [work("W90")]}
+    result = retrieval.retrieve_citing_works(papers, 2021)
+    assert result.diagnostics[0]["status"] == "unverified" and result.warnings
+    fetch.side_effect = retrieval.SourceError("HTTP 403")
+    result = retrieval.retrieve_citing_works(papers, 2021)
+    assert result.diagnostics[0]["status"] == "error" and "403" in result.warnings[0]

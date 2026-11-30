@@ -50,6 +50,7 @@ class PaperInfo(BaseModel):
     relevance_evidence: Optional[str] = None
     matched_queries: list[str] = Field(default_factory=list)
     citation_from: list[dict] = Field(default_factory=list)
+    cites_seeds: list[str] = Field(default_factory=list)
 
 
 class TaskInfo(BaseModel):

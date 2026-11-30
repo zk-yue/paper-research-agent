@@ -5,9 +5,11 @@ import { taskTabFromSearch, searchWithTaskTab } from '../src/lib/task-navigation
 
 test('task links restore a whitelisted tab and safely default for unknown values', () => {
   assert.equal(taskTabFromSearch(new URLSearchParams('?tab=review')), 'review')
-  for (const tab of ['progress', 'papers', 'results', 'prompt', 'log']) {
+  for (const tab of ['progress', 'papers', 'results', 'ideas', 'prompt', 'log']) {
     assert.equal(taskTabFromSearch(new URLSearchParams({ tab })), tab)
   }
+  assert.equal(taskTabFromSearch(new URLSearchParams('?idea=run1')), 'ideas')
+  assert.equal(taskTabFromSearch(new URLSearchParams('?tab=progress&idea=run1')), 'progress')
   for (const search of ['', '?tab=', '?tab=unknown', '?tab=Review', '?tab=__proto__']) {
     assert.equal(taskTabFromSearch(new URLSearchParams(search)), 'progress')
   }

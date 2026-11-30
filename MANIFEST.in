@@ -5,7 +5,8 @@ include pyproject.toml requirements.txt README.md README.en.md LICENSE
 include CONTRIBUTING.md SECURITY.md Makefile MANIFEST.in .gitignore
 include .env.example .editorconfig .nvmrc
 include cli.py codex_llm.py extract_papers.py graph.py history.py llm.py main.py
-include manage_papers.py paper_config.py settings.py state.py storage.py tools.py
+include .agents/skills/paper-research/SKILL.md
+include research_client.py manage_papers.py paper_config.py settings.py state.py storage.py tools.py
 recursive-include agents *.py
 recursive-include backend *.py
 recursive-include scripts *.py

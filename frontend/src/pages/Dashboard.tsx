@@ -266,10 +266,10 @@ export default function Dashboard() {
             管理你的文献调研，连接论文、证据与新的思考。
           </p>
         </div>
-        <Link to="/new" className="btn-primary">
-          <Icon name="plus" />
-          新建研究任务
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/new?mode=ideas" className="btn-secondary">从方向构思 Idea</Link>
+          <Link to="/new" className="btn-primary"><Icon name="plus" />新建研究任务</Link>
+        </div>
       </div>
       <div className="mb-8 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[

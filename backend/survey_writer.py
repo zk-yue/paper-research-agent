@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from backend.survey_evidence import prepare_evidence, select_passages
+from backend.survey_matrix import build_matrix, matrix_summary, render_matrix
 from backend.survey_validation import (
     audit_coverage,
     citation_ids,
@@ -316,6 +317,14 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
         )
         atomic_write_json(plan_path, plan)
 
+    update(stage="evidence", message="提取逐篇证据，定位比较缺项并回读原文")
+    matrix, matrix_sources = await build_matrix(
+        records, plan["sections"], language, root, json_call, check_cancel, update
+    )
+    matrix_rows = {r["citation_id"]: r for r in matrix["rows"]}
+    comparisons = matrix["comparisons"]
+    summary = matrix_summary(matrix)
+
     sections = [{**s, "status": "pending", "content": ""} for s in plan["sections"]]
     update(
         inferred_title=plan["title"],
@@ -335,6 +344,26 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
             bundles, validation_records = [], []
             for i in section["reference_ids"]:
                 bundle, valid = _source_bundle(by_id[i], f"{section['title']} {section['focus']}")
+                fields = matrix_rows[i]["fields"]
+                bundle["evidence_matrix"] = fields
+                # Additional matrix excerpts are source passages too. Keep the full
+                # texts in the validator while bounding the chapter prompt.
+                existing_ids = {p["id"] for p in bundle["source_passages"]}
+                excerpts = {
+                    (f["passage_id"], f["quote"]): f
+                    for f in fields.values()
+                    if f.get("passage_id") and f["passage_id"] not in existing_ids
+                }
+                bundle["source_passages"] = [
+                    *bundle["source_passages"],
+                    *(
+                        {"id": pid, "text": text, "section": f["section"], "page": f["page"]}
+                        for (pid, text), f in excerpts.items()
+                    ),
+                ]
+                valid["passages"] = list(
+                    {p["id"]: p for p in [*valid["passages"], *matrix_sources[i]]}.values()
+                )
                 bundles.append(bundle)
                 validation_records.append(valid)
 
@@ -385,6 +414,12 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
                     for k in ("id", "title", "focus", "reference_ids", "target_chars")
                 },
                 "papers": bundles,
+                "comparison_instructions": "结合逐篇矩阵组织比较。矩阵有引文的单元格可作原文摘录引用，须沿用其 passage_id。对摘要或未核实的项明确说明；仅在任务、指标和条件支持时比较结果。区分可比条件下的冲突、条件差异和未决问题。",
+                "comparisons": [
+                    c
+                    for c in comparisons
+                    if set(c["reference_ids"]) <= set(section["reference_ids"])
+                ],
                 "correction": correction,
             }
             try:
@@ -417,6 +452,7 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
         payload = {
             "topic": topic,
             "scope": plan["scope"],
+            "matrix_findings": summary,
             "sections": [
                 {k: s[k] for k in ("id", "title", "content", "evidence")} for s in sections
             ],
@@ -485,7 +521,7 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
         return [f"综合讨论引入了未经章节支持的引用：{sorted(extra)}"] if extra else []
 
     synthesis_path = root / "synthesis.json"
-    body_signature = _fingerprint([s["content"] for s in sections])
+    body_signature = _fingerprint([[s["content"] for s in sections], summary])
     cached = _read(synthesis_path) if synthesis_path.exists() else {}
     synthesis_payload = {
         "topic": topic,
@@ -494,6 +530,8 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
         "instructions": review.get("instructions", ""),
         "style_reference": review.get("template_content", "")[:8000],
         "evidence_stats": stats,
+        "matrix_findings": summary,
+        "comparison_instructions": "综合讨论结合核验后的分歧、条件差异和未决比较；用各字段全文/摘要覆盖说明证据边界。不得把没有识别出冲突说成领域共识。",
         "search_year_from": task.year_from,
         "review_method": {
             "selection": "本次任务主列表中选定的论文；不包含未选论文、补充阅读或待复核条目",
@@ -532,6 +570,7 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
             "topic": topic,
             "scope": plan["scope"],
             "instructions": "只审校introduction/discussion，以已核验章节及原文引证为依据；明确区分综述建议与论文事实。",
+            "matrix_findings": summary,
             "sections": [
                 {"id": key, "title": key, "content": synthesis[key]}
                 for key in ("introduction", "discussion")
@@ -566,7 +605,9 @@ async def generate_survey(task, review, root, invoke, update, cancelled):
         update(message="根据原文证据修订导论与综合讨论")
         synthesis = await write_synthesis(errors)
     check_cancel()
-    content = assemble_document(plan, sections, synthesis, records, stats, coverage)
+    content = assemble_document(
+        plan, sections, synthesis, records, stats, coverage, matrix, language
+    )
     (root / "review.md").write_text(content, encoding="utf-8")
     atomic_write_json(root / "coverage.json", coverage)
     update(
@@ -592,7 +633,9 @@ def assemble_partial(plan, sections):
     )
 
 
-def assemble_document(plan, sections, synthesis, records, stats, coverage):
+def assemble_document(
+    plan, sections, synthesis, records, stats, coverage, matrix=None, language="zh"
+):
     def subdocument(text):
         # Each part has an outer title controlled by the assembler. Some model
         # responses still repeat that title despite the output instructions.
@@ -626,4 +669,5 @@ def assemble_document(plan, sections, synthesis, records, stats, coverage):
         rows.append(
             f"| [{p['citation_id']}] | {clean(p['title'])} | {clean('；'.join(mapping[p['citation_id']]))} | {level} / {p.get('source_format', 'text')} |"
         )
-    return body + "\n\n" + bibliography + "\n\n" + "\n".join(rows) + "\n"
+    appendix = render_matrix(matrix, language) + "\n\n" if matrix is not None else ""
+    return body + "\n\n" + bibliography + "\n\n" + appendix + "\n".join(rows) + "\n"
