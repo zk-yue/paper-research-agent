@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { expandKeywords, createTask } from '../api/client'
 import { createIdea } from '../api/ideas'
 import type { CreateTask, SearchMode } from '../api/types'
+import { conferenceRequest, conferenceVenues } from '../lib/conference'
 
 interface KwHistoryEntry {
   id: string
@@ -88,8 +89,17 @@ interface RowExpandPicker {
 export default function NewTask() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const [searchMode, setSearchMode] = useState<SearchMode | 'ideas'>(params.get('mode') === 'ideas' ? 'ideas' : 'keyword')
-  const topicSearch = searchMode !== 'keyword'
+  const initialMode = params.get('mode')
+  const [searchMode, setSearchMode] = useState<SearchMode | 'ideas'>(
+    initialMode === 'conference' || initialMode === 'ideas' || initialMode === 'benchmark' ? initialMode : 'keyword',
+  )
+  const [benchmarkSource, setBenchmarkSource] = useState('')
+  const conference = searchMode === 'conference'
+  const benchmark = searchMode === 'benchmark'
+  const topicSearch = searchMode === 'deep' || searchMode === 'ideas'
+  const [venue, setVenue] = useState<string>(conferenceVenues[0])
+  const [edition, setEdition] = useState(String(new Date().getFullYear()))
+  const [focuses, setFocuses] = useState('')
   const [topic, setTopic] = useState('')
   const [deepRounds, setDeepRounds] = useState(3)
   const [yearFrom, setYearFrom] = useState(new Date().getFullYear() - 5)
@@ -115,6 +125,11 @@ export default function NewTask() {
   }
 
   const allKeywords = collectAllKeywords(keywords, derivedKeywords)
+  const conferenceData = conferenceRequest(venue, Number(edition), focuses)
+  const year = conference ? conferenceData.conference_year : yearFrom
+  const maxYear = conference ? 2100 : new Date().getFullYear() + 1
+  const validYear = Number.isInteger(year) && year >= 1900 && year <= maxYear
+  const canSubmit = validYear && (conference || (benchmark ? !!benchmarkSource.trim() : (topicSearch ? !!topic.trim() : allKeywords.length > 0)))
 
   const handleExpandKeyword = async (idx: number) => {
     const kw = keywords[idx].trim()
@@ -242,23 +257,26 @@ export default function NewTask() {
   }
 
   const handleSubmit = async () => {
-    if (
-      submittingRef.current ||
-      !Number.isInteger(yearFrom) ||
-      yearFrom < 1900 ||
-      yearFrom > new Date().getFullYear() + 1
-    )
-      return
-    if (topicSearch) {
-      if (!topic.trim()) return
-    } else if (allKeywords.length === 0) {
-      return
-    }
+    if (submittingRef.current || !canSubmit) return
 
     submittingRef.current = true
     setError('')
     setSubmitting(true)
     try {
+      if (conference) {
+        const res = await createTask(conferenceData)
+        navigate(`/task/${res.task_id}`)
+        return
+      }
+      if (benchmark) {
+        const res = await createTask({
+          search_mode: 'benchmark',
+          benchmark_source: benchmarkSource.trim(),
+          year_from: yearFrom,
+        })
+        navigate(`/task/${res.task_id}`)
+        return
+      }
       const data: CreateTask =
         topicSearch
           ? {
@@ -316,7 +334,11 @@ export default function NewTask() {
   }
 
   const previewSteps =
-    topicSearch
+    conference
+      ? ['获取当届主会论文集', '归纳主题并检索会外文献', '生成会议趋势报告', ...(conferenceData.conference_focuses.length ? ['按专题调研与构思'] : [])].map(label => ({ label }))
+      : benchmark
+      ? ['解析 benchmark 论文', '检索名称与施引', '核对实验数字', '生成对照表'].map(label => ({ label }))
+      : topicSearch
       ? DEEP_STEPS
       : [
           { label: '关键词确认', icon: '🔑' },
@@ -326,14 +348,6 @@ export default function NewTask() {
           { label: '保存历史', icon: '💾' },
         ]
 
-  const validYear =
-    Number.isInteger(yearFrom) &&
-    yearFrom >= 1900 &&
-    yearFrom <= new Date().getFullYear() + 1
-  const canSubmit =
-    validYear &&
-    (topicSearch ? topic.trim().length > 0 : allKeywords.length > 0)
-
   return (
     <div>
       <p className="eyebrow">NEW RESEARCH</p>
@@ -341,7 +355,7 @@ export default function NewTask() {
         开启一项新的研究
       </h1>
       <p className="text-sm text-slate-500 mt-3 mb-8">
-        从一个问题或一组关键词开始，收集论文、梳理证据，再形成你的研究综述。
+        按主题、关键词或会议届次收集论文，梳理证据并构思新的研究方向。
       </p>
       <div className="grid lg:grid-cols-[minmax(0,1fr)_280px] gap-6 items-start">
         <fieldset
@@ -353,7 +367,7 @@ export default function NewTask() {
             <label className="block text-sm font-medium text-gray-700 mb-2">
               检索模式
             </label>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => {
@@ -401,10 +415,54 @@ export default function NewTask() {
                 <p className="text-sm font-medium text-gray-900">检索并构思</p>
                 <p className="mt-1 text-xs text-gray-500">调研方向，核查候选想法的相近工作</p>
               </button>
+              <button type="button" onClick={() => { invalidateExpansion(); setSearchMode('conference') }}
+                aria-pressed={conference}
+                className={`rounded-lg border p-3 text-left transition-colors ${conference ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white hover:bg-gray-50'}`}>
+                <p className="text-sm font-medium text-gray-900">会议研究</p>
+                <p className="mt-1 text-xs text-gray-500">从一届主会论文集梳理热点，按专题构思想法</p>
+              </button>
+              <button type="button" onClick={() => { invalidateExpansion(); setSearchMode('benchmark') }}
+                aria-pressed={benchmark}
+                className={`rounded-lg border p-3 text-left transition-colors ${benchmark ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white hover:bg-gray-50'}`}>
+                <p className="text-sm font-medium text-gray-900">基准追踪</p>
+                <p className="mt-1 text-xs text-gray-500">从一篇 benchmark 论文找出报告了结果的后续工作</p>
+              </button>
             </div>
           </div>
 
-          {topicSearch ? (
+          {benchmark ? (
+            <div className="space-y-5">
+              <label className="block text-sm font-medium text-slate-700">论文、项目页或 arXiv 编号
+                <input className="form-input mt-2" aria-label="benchmark 来源" value={benchmarkSource}
+                  onChange={e => setBenchmarkSource(e.target.value)}
+                  placeholder="https://univtac.github.io/ 或 arXiv:2602.10093" />
+              </label>
+              <label className="block text-sm font-medium text-slate-700">后续论文起始年份
+                <input className="form-input mt-2" type="number" aria-label="检索起始年份" min={1900} max={maxYear}
+                  value={yearFrom} onChange={e => setYearFrom(Number(e.target.value))} aria-invalid={!validYear} />
+              </label>
+              <p className="text-xs text-slate-500">先识别 benchmark 名称和原文数字，再检索同名论文与施引论文。只有原文里能对上名称和结果数字的论文会计入对照。起始年份只限制后续论文，不排除更早的种子论文。</p>
+            </div>
+          ) : conference ? (
+            <div className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-medium text-slate-700">会议
+                  <select className="form-input mt-2" value={venue} onChange={e => setVenue(e.target.value)}>
+                    {conferenceVenues.map(name => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-slate-700">举办年份
+                  <input className="form-input mt-2" type="number" min={1900} max={maxYear}
+                    value={edition} onChange={e => setEdition(e.target.value)} aria-invalid={!validYear} />
+                </label>
+              </div>
+              <label className="block text-sm font-medium text-slate-700">研究专题（可选，每行一个）
+                <textarea className="form-input mt-2" value={focuses} onChange={e => setFocuses(e.target.value)}
+                  rows={3} placeholder={'世界动作模型（WAM）\n视觉语言动作模型（VLA）'} />
+              </label>
+              <p className="text-xs text-slate-500">每个专题会独立补检论文并生成研究构思。也可以先读会议趋势，之后再添加专题。</p>
+            </div>
+          ) : topicSearch ? (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
                 研究主题
@@ -685,7 +743,7 @@ export default function NewTask() {
               {expandNotice}
             </p>
           )}
-          {/* Year */}
+          {!conference && !benchmark && <>
           <div className="flex gap-4">
             <div className="flex-1">
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
@@ -716,10 +774,11 @@ export default function NewTask() {
           </div>
 
           <p className="text-xs leading-relaxed text-slate-500">年份是硬性范围，较新的起始年份会排除早期代表工作。快速检索减少每条查询的数量并跳过摘要翻译和长篇总结，但保留全部通过筛选的论文。</p>
+          </>}
 
           {!validYear && (
             <p role="alert" className="text-sm text-red-600">
-              请输入 1900 至 {new Date().getFullYear() + 1} 之间的年份。
+              请输入 1900 至 {maxYear} 之间的年份。
             </p>
           )}
           {error && (
@@ -732,7 +791,7 @@ export default function NewTask() {
             disabled={submitting || !canSubmit}
             className="btn-primary w-full justify-center py-3"
           >
-            {submitting ? '正在创建研究…' : searchMode === 'ideas' ? '开始检索并构思' : '开始研究 →'}
+            {submitting ? '正在创建研究…' : conference ? '开始会议研究' : benchmark ? '开始基准追踪' : searchMode === 'ideas' ? '开始检索并构思' : '开始研究 →'}
           </button>
           <p className="text-xs text-slate-400 text-center">
             任务开始后可离开本页，进度和结果会自动保存。
@@ -746,26 +805,28 @@ export default function NewTask() {
           <dl className="text-sm space-y-3 pb-5 border-b border-slate-100">
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">检索方式</dt>
-              <dd>{searchMode === 'ideas' ? '检索并构思' : topicSearch ? '主题深度检索' : '关键词检索'}</dd>
+              <dd>{conference ? '会议研究' : benchmark ? '基准追踪' : searchMode === 'ideas' ? '检索并构思' : topicSearch ? '主题深度检索' : '关键词检索'}</dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">检索范围</dt>
-              <dd>{validYear ? `${yearFrom} 年起` : '待填写'}</dd>
+              <dd>{validYear ? (conference ? `${venue} ${edition} 主会` : `${yearFrom} 年起`) : '待填写'}</dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-500">
-                {topicSearch ? '检索轮数' : '关键词数量'}
+                {conference ? '研究专题' : benchmark ? '来源' : topicSearch ? '检索轮数' : '关键词数量'}
               </dt>
               <dd>
-                {topicSearch
+                {conference ? `${conferenceData.conference_focuses.length} 个` : benchmark
+                  ? (benchmarkSource.trim() ? '已填写' : '待填写')
+                  : topicSearch
                   ? `${deepRounds} 轮`
                   : `${allKeywords.length} 个`}
               </dd>
             </div>
-            <div className="flex justify-between gap-3">
+            {!conference && !benchmark && <div className="flex justify-between gap-3">
               <dt className="text-slate-500">运行方式</dt>
               <dd>{quickMode ? '快速检索' : '完整研究'}</dd>
-            </div>
+            </div>}
           </dl>
           <ol className="space-y-4 mt-5">
             {previewSteps.map((step, i) => (
@@ -780,11 +841,11 @@ export default function NewTask() {
               </li>
             ))}
           </ol>
-          <p className="text-xs text-slate-500 leading-relaxed mt-6 p-3 bg-slate-50 rounded-lg">
+          {!conference && <p className="text-xs text-slate-500 leading-relaxed mt-6 p-3 bg-slate-50 rounded-lg">
             {topicSearch
               ? '适合探索尚不熟悉的方向。主题越具体，检索结果越聚焦。'
               : '适合已有明确术语的研究。可以先扩展同义词，再选择需要的变体。'}
-          </p>
+          </p>}
         </aside>
       </div>
     </div>

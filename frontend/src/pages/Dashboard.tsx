@@ -32,7 +32,7 @@ function TaskCard({
             width={14}
             height={14}
           />
-          {task.search_mode === 'deep' ? '主题深度检索' : '关键词检索'}
+          {task.search_mode === 'conference' ? '会议研究' : task.search_mode === 'benchmark' ? '基准追踪' : task.search_mode === 'deep' ? '主题深度检索' : '关键词检索'}
           {task.quick_mode && ' · 快速测试'}
         </span>
         <StatusBadge status={task.status} />
@@ -268,6 +268,8 @@ export default function Dashboard() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Link to="/new?mode=ideas" className="btn-secondary">从方向构思 Idea</Link>
+          <Link to="/new?mode=conference" className="btn-secondary">按会议研究</Link>
+          <Link to="/new?mode=benchmark" className="btn-secondary">追踪 Benchmark</Link>
           <Link to="/new" className="btn-primary"><Icon name="plus" />新建研究任务</Link>
         </div>
       </div>

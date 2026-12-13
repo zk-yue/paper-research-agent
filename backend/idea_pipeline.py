@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import re
 import time
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
 
 from backend.retrieval import retrieve_citing_works, retrieve_queries, retrieve_references
@@ -14,6 +16,10 @@ from tools import find_matching_paper_index, merge_paper_lists, parse_llm_json
 
 BUDGET = {"max_candidates": 6, "max_shortlist": 3, "rounds": 2, "queries_per_round": 4}
 SCREENING_BATCH_SIZE = 40
+CONFERENCE_QUERY_GUIDANCE = (
+    "每条查重查询用2至5个有区分力的英文关键词或一个具体方法名。至少一条查询覆盖可比较的机制，"
+    "将替代术语分成不同查询，不写长句、括号或布尔表达式。"
+)
 NEAREST_WORKS = 5
 SYNTHESIS_BATCH_SIZE = 16
 THEME_FIELDS = ("problem", "method", "conditions", "finding", "failure", "conflict")
@@ -100,6 +106,7 @@ def cite(item, sources):
             return {
                 "source_id": source["id"],
                 "title": source["title"],
+                **{k: source[k] for k in ("origin", "conference_paper_id") if k in source},
                 "url": p["url"],
                 "level": p["level"],
                 "section": p["section"],
@@ -204,6 +211,19 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def ground_conference_rationale(candidate):
+    # A proposed comparison may have been removed by the independent audit.
+    # Only audited works can support a published claim about prior results.
+    if (
+        candidate.get("rounds")
+        and candidate.get("verdict") == "uncertain"
+        and not candidate.get("closest_work")
+    ):
+        candidate["rationale"] = (
+            "本轮缺少通过原文及独立语义核查的近邻对照，尚未证实已有工作覆盖该机制，创新性仍待核实。"
+        )
+
+
 class _Run:
     def __init__(self, task, state, publish, cancelled):
         self.task = task.model_dump()
@@ -214,6 +234,9 @@ class _Run:
         self.stage = state.get("action", "generate")
         self.topic = task.topic or " ".join(task.keywords)
         self.focus = state.get("focus", "")
+        self.conference = self.task.get("search_mode") == "conference"
+        if self.conference:
+            self.topic = self.focus
         self.research = dict(state.get("research") or {})
         for key in ("map", "gaps", "queries", "completed"):
             self.research.setdefault(key, [])
@@ -231,6 +254,18 @@ class _Run:
     def check(self):
         if self.is_set():
             raise InterruptedError("研究构思已停止")
+
+    def query_terms(self, items, limit):
+        if self.conference and isinstance(items, list):
+            items = [
+                q
+                for q in items
+                if isinstance(q, str)
+                and len(q.split()) <= 5
+                and re.search(r"[a-z]", q, re.I)
+                and not re.search(r"[()]|\b(?:AND|OR|NOT)\b", q, re.I)
+            ]
+        return words(items, limit)
 
     def save(self, message, **extra):
         self.check()
@@ -298,6 +333,9 @@ class _Run:
         selected = self.state.get("paper_indices")
         if selected is None:
             selected = list(range(len(self.task["papers"])))
+        if self.conference:
+            self.conference_seed(selected)
+            return
         records = self.prepare(self.task, selected)
         for record in records:
             row = from_prepared(record)
@@ -331,6 +369,45 @@ class _Run:
             self.gap("种子论文缺少可核验原文，请补充含摘要或可读取全文的论文。")
         self.research["completed"].append("seed")
         self.save("已固定种子原文并检查后向引用", evidence=list(self.sources.values()))
+
+    def conference_seed(self, selected):
+        from backend.conference_analysis import analyze_focus
+
+        report = self.state.get("conference_report")
+        papers = self.task["papers"]
+        if report is None:
+            self.stage = "conference_report"
+            report = analyze_focus(
+                papers,
+                self.task["conference_venue"],
+                self.task["conference_year"],
+                self.focus,
+                self.ask,
+                self.save,
+                eligible=[papers[i] for i in selected],
+                trends=(self.task.get("results") or {}).get("conference_trends"),
+            )
+            self.save("已保存独立专题报告和会内外出处", conference_report=report)
+        for message in report["gaps"]:
+            self.gap(message)
+        self.stage = "evidence"
+        internal = report["conference_evidence"]
+        self.save(f"正在核对 {len(internal)} 篇会内代表论文的全文和可用摘要")
+        sample = {**self.task, "topic": self.focus, "papers": internal}
+        for record, original in zip(self.prepare(sample, list(range(len(internal)))), internal):
+            row = from_prepared(record)
+            row.update(
+                **citation_metadata(original),
+                origin="proceedings",
+                conference_paper_id=original["conference_paper_id"],
+                abstract_url=original.get("abstract_url"),
+            )
+            self.sources[row["id"]] = row
+        for sid in self.collect(report["external_evidence"]):
+            self.sources[sid].setdefault("origin", "external")
+        self.research["seed_ids"] = list(self.sources)
+        self.research["completed"].append("seed")
+        self.save("已固定与本专题匹配的会内外证据", evidence=list(self.sources.values()))
 
     def synthesize(self, rows):
         themes = [
@@ -450,27 +527,134 @@ class _Run:
         self.save(f"已核查研究地图，{len(original)} 篇文献中 {len(mapped_ids)} 篇取得原文依据")
         return self.research["map"]
 
+    def conference_matrix(self, report):
+        """Build the draft input directly from the frozen report and its evidence."""
+        seeds = [self.sources[sid] for sid in self.research["seed_ids"]]
+        by_title = {(p.get("origin"), p["title"]): p for p in seeds if not p["is_retracted"]}
+        citations = {}
+        context = []
+        roles = {"会内": "proceedings", "会外": "external"}
+        for observation in report.get("observations", []):
+            sources = []
+            refs = observation.get("citations") or []
+            for ref in refs:
+                paper = by_title.get((roles.get(ref.get("role")), ref.get("title")))
+                if not paper:
+                    continue
+                for passage in paper["passages"]:
+                    item = {
+                        "source_id": paper["id"],
+                        "passage_id": passage["id"],
+                        "quote": ref.get("quote"),
+                    }
+                    citation = cite(item, self.sources)
+                    if citation:
+                        citations.setdefault(paper["id"], citation)
+                        sources.append(paper["id"])
+                        break
+            if sources and len(sources) == len(refs):
+                context.append(
+                    {
+                        "kind": observation["kind"],
+                        "claim": observation["claim"],
+                        "sources": list(dict.fromkeys(sources)),
+                    }
+                )
+
+        # Prefer distinct papers used by the report, then fill remaining slots
+        # with literal passages. Preserve the original source and location.
+        for paper in by_title.values():
+            if paper["id"] in citations:
+                continue
+            for passage in paper["passages"]:
+                quote = passage["text"].strip()
+                if len(quote) > 400:
+                    quote = quote[:400].rsplit(" ", 1)[0]
+                citation = cite(
+                    {"source_id": paper["id"], "passage_id": passage["id"], "quote": quote},
+                    self.sources,
+                )
+                if citation:
+                    citations[paper["id"]] = citation
+                    break
+        internal = [c for c in citations.values() if c.get("origin") == "proceedings"]
+        external = [c for c in citations.values() if c.get("origin") == "external"]
+        sampled = [c for pair in zip_longest(internal, external) for c in pair if c][:8]
+        rows = [{**c, "map_id": "M-" + c["source_id"]} for c in sampled]
+        map_ids = {row["source_id"]: row["map_id"] for row in rows}
+        self.research["map"] = rows
+        self.research["map_coverage"] = {
+            "selected": len(rows),
+            "available": len(rows),
+            "mapped": len(rows),
+            "missing": 0,
+            "metadata_only": 0,
+            "seed_pool_size": len(seeds),
+        }
+        self.save(f"已从专题报告及固定证据中选取 {len(rows)} 条会内外原文，正在构思候选")
+        selected_papers = {
+            c.get("conference_paper_id") for c in internal if c["source_id"] in map_ids
+        }
+        return {
+            "themes": [
+                {k: t[k] for k in ("id", "title", "count")}
+                for t in report.get("related_themes", [])
+                if selected_papers.intersection(t["matched_paper_ids"])
+            ],
+            "focus_observations": [
+                {
+                    "kind": item["kind"],
+                    "claim": item["claim"],
+                    "evidence_ids": [map_ids[sid] for sid in item["sources"]],
+                }
+                for item in context
+                if all(sid in map_ids for sid in item["sources"])
+            ],
+            "evidence": {row["map_id"]: row for row in rows},
+        }
+
     def generate(self):
         self.stage = "evidence"
         self.seed()
         self.stage = "generation"
         if "drafts" not in self.research["completed"]:
-            seed_map = self.research_map()
-            rows = {row["map_id"]: row for row in seed_map}
-            matrix = self.synthesize(rows)
-            if not seed_map:
+            report = self.state.get("conference_report") or {}
+            if self.conference:
+                matrix = self.conference_matrix(report)
+                rows = matrix["evidence"]
+            else:
+                rows = {row["map_id"]: row for row in self.research_map()}
+                matrix = self.synthesize(rows)
+            if not rows:
                 ans = {
                     "candidates": [],
                     "gap": "研究地图暂无可核验的引文，补充文献依据后可重新构思。",
                 }
+            elif self.conference and not any(
+                row.get("origin") == "proceedings" for row in rows.values()
+            ):
+                ans = {
+                    "candidates": [],
+                    "gap": "未获得与专题对应的可核验会内原文，暂缓从该届论文推导候选。",
+                }
             else:
+                objective = (
+                    "提出至多6个相互不同的机器人研究假设。每个方向给1至4个跨术语查重查询。"
+                    "比较所有主题，优先从方法与失败条件、冲突或反例提出可测试的新机制。"
+                )
+                if self.conference:
+                    objective = (
+                        "针对给定专题，优先提出证据最充分的一个可检验假设。仅当还有独立机制和充分会内证据时追加，"
+                        "总数至多三个。每项至少引用一篇会内原文，结合会外工作与本届相关主题。"
+                        "各字段用一至两句中文，给1至2条聚焦机制的英文查重查询。"
+                        + CONFERENCE_QUERY_GUIDANCE
+                    )
                 ans = self.ask(
-                    "提出至多6个相互不同的机器人研究假设。输出 {candidates:[{title,claim,"
+                    objective + "输出 {candidates:[{title,claim,"
                     "mechanism,baseline,experiment,metrics,resources,derivation,evidence_ids:[地图证据ID],"
                     "queries:[英文检索式]}]}。"
                     "前7字段为非空中文短文，分别写标题、可证伪主张、机制、强基线、试验、评价指标、"
-                    "必要资源与替代方案。避免假设用户拥有某硬件；每个方向给1至4个跨术语查重查询。"
-                    "比较所有主题，优先从不同主题的方法与失败条件、冲突或反例提出可测试的新机制。"
+                    "必要资源与替代方案。避免假设用户拥有某硬件。"
                     "derivation 解释哪些原文观察启发了哪项新推断、如何区分相反解释；evidence_ids "
                     "选1至6条实际用到的 evidence 键，有跨论文依据时列出各方。引文只能支持既有观察。"
                     "既有工作与研究空白只能以实际来源为依据。若没有足够依据，返回空 candidates 数组，"
@@ -482,22 +666,34 @@ class _Run:
             for item in ans.get("candidates", []):
                 if not isinstance(item, dict) or not all(as_text(item, k) for k in DRAFT_FIELDS):
                     continue
-                queries = words(item.get("queries"), 4)
+                queries = self.query_terms(item.get("queries"), 2 if self.conference else 4)
                 evidence_ids = reference_ids(item, "evidence_ids", matrix["evidence"], 6)
+                if self.conference and not any(
+                    rows[mid].get("origin") == "proceedings" for mid in evidence_ids
+                ):
+                    continue
                 if queries and evidence_ids and as_text(item, "derivation"):
+                    inspiration = [rows[mid] for mid in evidence_ids]
+                    cited_papers = {r.get("conference_paper_id") for r in inspiration}
+                    trend_ids = [
+                        t["id"]
+                        for t in report.get("related_themes", [])
+                        if cited_papers.intersection(t["matched_paper_ids"])
+                    ]
                     drafts.append(
                         {
                             **{k: as_text(item, k) for k in DRAFT_FIELDS},
                             "id": f"C{len(drafts) + 1:02}",
                             "queries": queries,
                             "derivation": as_text(item, "derivation"),
-                            "inspiration": [rows[mid] for mid in evidence_ids],
+                            "inspiration": inspiration,
+                            **({"conference_theme_ids": trend_ids} if self.conference else {}),
                             "verdict": "uncertain",
                             "rationale": "待定向查重",
                             "closest_work": [],
                         }
                     )
-                if len(drafts) == BUDGET["max_candidates"]:
+                if len(drafts) == BUDGET["max_shortlist" if self.conference else "max_candidates"]:
                     break
             if ans.get("candidates") == []:
                 self.gap(
@@ -794,7 +990,14 @@ class _Run:
             synthetic = {
                 **self.task,
                 "topic": idea["claim"],
-                "papers": [{"title": p["title"], "url": p["url"], "abstract": abstract}],
+                "papers": [
+                    {
+                        "title": p["title"],
+                        "url": p["url"],
+                        "abstract": abstract,
+                        "abstract_url": p.get("abstract_url"),
+                    }
+                ],
             }
             (record,) = self.prepare(synthetic, [0])
             p.update(
@@ -818,7 +1021,8 @@ class _Run:
             "摘要只能支持摘要明确内容。overlap 取 duplicate/related/unknown。verdict 取 "
             "shortlisted/rejected/uncertain；机制实质重复直接淘汰，无充分证据暂缓。priority 是1到5"
             "的研究优先级而非录用概率。rationale 含技术可行性、反例与风险；给最多4条新查询，"
-            "优先交叉领域别名、旧基线及反例，避免重复。",
+            "优先交叉领域别名、旧基线及反例，避免重复。"
+            + (CONFERENCE_QUERY_GUIDANCE if self.conference else ""),
             candidate=idea,
             papers=prompt_records(list(allowed.values())),
             previous_queries=[
@@ -895,6 +1099,9 @@ class _Run:
             reason = "已核验近邻工作覆盖核心机制。" + next(
                 w["comparison"] for w in works if w["overlap"] == "duplicate"
             )
+        elif self.conference and verdict == "rejected":
+            verdict = "uncertain"
+            reason = "暂缓判断：经原文与独立语义核查的对照尚未证实已有工作覆盖候选的核心机制。"
         elif (
             not works
             or verdict not in {"shortlisted", "rejected", "uncertain"}
@@ -916,13 +1123,17 @@ class _Run:
                 ]
                 if test
             ],
-            objections=objections,
+            objections=list(dict.fromkeys([*idea.get("objections", []), *objections]))
+            if self.conference
+            else objections,
             assessment=verdict,
             verdict=verdict,
             priority=priority if type(priority) is int and 1 <= priority <= 5 else 0,
-            next_queries=words(report.get("next_queries"), 4),
+            next_queries=self.query_terms(report.get("next_queries"), 4),
             rounds=number,
         )
+        if self.conference:
+            ground_conference_rationale(idea)
         self.research["completed"].append(round_key)
         self.update_budget(idea, number, finished=True)
         self.save(f"{idea['id']} 第 {number} 轮审查完成", candidates=self.state["candidates"])
@@ -974,15 +1185,29 @@ class _Run:
         self.save("已按证据门槛和研究优先级整理候选", candidates=self.state["candidates"])
 
     def venues(self, selected=None):
-        from backend.idea_venues import venue_context
+        from backend.idea_venues import venue_context, venue_profile
 
         self.check()
         key = selected["id"] if selected else "overview"
         cached = self.research.setdefault("venue_keys", {})
         if key not in cached:
-            context = venue_context(
-                self.topic, [selected] if selected else self.state["candidates"]
-            )
+            if self.conference:
+                venue = self.task["conference_venue"]
+                info = self.task["results"].get("proceedings", {})
+                context = {
+                    "gaps": [],
+                    "venues": [
+                        {
+                            **venue_profile(venue),
+                            "proceedings_url": info.get("source_url", ""),
+                            "papers": self.state["conference_report"]["conference_evidence"],
+                        }
+                    ],
+                }
+            else:
+                context = venue_context(
+                    self.topic, [selected] if selected else self.state["candidates"]
+                )
             cached[key] = context
         self.save("已核对会议范围与近年论文", venues=cached[key])
 
@@ -1104,14 +1329,15 @@ def run_stage(action, state, task, publish, cancelled):
                     def untried(items):
                         return [
                             q
-                            for q in words(items, 4)
+                            for q in runner.query_terms(items, 4)
                             if " ".join(q.casefold().split()) not in checked
                         ]
 
                     queries = untried(idea.get("next_queries"))
                     if not queries:
                         response = runner.ask(
-                            "针对未决问题提出至多4条不同于已查词的新英文近邻检索词。返回 {queries:[字符串]}。",
+                            "针对未决问题提出至多4条不同于已查词的新英文近邻检索词。返回 {queries:[字符串]}。"
+                            + (CONFERENCE_QUERY_GUIDANCE if runner.conference else ""),
                             candidate=idea,
                             already_checked=sorted(checked),
                         )
@@ -1130,6 +1356,15 @@ def run_stage(action, state, task, publish, cancelled):
             raise ValueError("未知构思阶段")
     return {
         k: state[k]
-        for k in ("candidates", "research", "evidence", "budget", "venues", "proposal", "model")
+        for k in (
+            "candidates",
+            "research",
+            "evidence",
+            "budget",
+            "venues",
+            "proposal",
+            "model",
+            "conference_report",
+        )
         if k in state
     }

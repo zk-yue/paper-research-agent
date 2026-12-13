@@ -201,6 +201,16 @@ async def execute_task(task_id: str):
     task = task_manager.get_task(task_id)
     if not task or task_manager.is_cancelled(task_id):
         return
+    if task.search_mode == "conference":
+        from backend.conference_runner import run_conference
+
+        await run_conference(task)
+        return
+    if task.search_mode == "benchmark":
+        from backend.benchmark_runner import run_benchmark
+
+        await run_benchmark(task)
+        return
 
     # Initialize steps as proper StepInfo objects (Pydantic won't auto-convert dicts on setattr)
     task.steps = [StepInfo(label=label, status="pending", detail="") for label in STEP_LABELS]

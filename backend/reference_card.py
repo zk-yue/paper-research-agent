@@ -12,6 +12,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from backend.download_agent import extract_arxiv_id
 from backend.prompt_log import record_prompt
 from backend.task_manager import task_manager
 from backend.task_paths import cards_dir as get_cards_dir
@@ -118,12 +119,15 @@ def _build_extraction_user_prompt(paper: dict, pdf_text: str, topic: str) -> str
     parts.append("## Paper Metadata")
     parts.append(f"Title: {paper.get('title', 'unknown')}")
     parts.append(f"Authors: {paper.get('authors', 'unknown')}")
-    published = paper.get("published_date", "")
+    published = paper.get("published_date") or paper.get("year")
     year = str(published)[:4] if published else "unknown"
     parts.append(f"Year: {year}")
     parts.append(f"Venue/Source: {paper.get('source', 'unknown')}")
     parts.append(f"URL: {paper.get('url', '')}")
-    parts.append(f"arXiv ID: {paper.get('paper_id', '')}")
+    if paper.get("conference_paper_id"):
+        parts.append(f"Proceedings ID: {paper['conference_paper_id']}")
+    if arxiv_id := extract_arxiv_id(paper):
+        parts.append(f"arXiv ID: {arxiv_id}")
 
     # Abstract
     abstract = paper.get("abstract", "")

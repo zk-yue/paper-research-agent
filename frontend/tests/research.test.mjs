@@ -32,6 +32,8 @@ test('task filters combine status and case insensitive terms', () => {
   assert.deepEqual(filterTasks(tasks, '', 'all', 'papers').map(t => t.id), ['b', 'a', 'c'])
   assert.deepEqual(filterTasks(tasks, 'robot', 'completed', 'recent').map(t => t.id), ['b'])
   assert.equal(taskTitle({ keywords: [] }), '未命名研究')
+  assert.equal(taskTitle({ keywords: [], search_mode: 'benchmark', topic: 'https://univtac.github.io/' }), '基准追踪')
+  assert.equal(taskTitle({ keywords: [], search_mode: 'benchmark', topic: 'UniVTAC' }), 'UniVTAC 基准追踪')
 })
 test('download summary counts failures instead of assuming HTTP success means all PDFs succeeded', () => {
   assert.deepEqual(downloadCounts({ a: { success: true }, b: { success: false }, c: {} }), { total: 3, success: 1, failed: 2 })

@@ -2,6 +2,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.conference_catalog import Venue, normalize_venue
+
 
 class StepInfo(BaseModel):
     label: str
@@ -9,14 +11,41 @@ class StepInfo(BaseModel):
     detail: str = ""
 
 
-class CreateTask(BaseModel):
+SearchMode = Literal["keyword", "deep", "conference", "benchmark"]
+
+
+class ConferenceFields(BaseModel):
+    conference_venue: Venue | None = None
+    conference_year: int | None = Field(default=None, ge=1900, le=2100)
+    conference_focuses: list[str] = Field(default_factory=list)
+
+    @field_validator("conference_venue", mode="before")
+    @classmethod
+    def normalize_venue(cls, value):
+        if isinstance(value, str):
+            return normalize_venue(value)
+        return value
+
+    @field_validator("conference_focuses")
+    @classmethod
+    def clean_focuses(cls, value):
+        unique = {}
+        for focus in value:
+            focus = " ".join(focus.split())
+            if focus:
+                unique.setdefault(focus.casefold(), focus)
+        return list(unique.values())
+
+
+class CreateTask(ConferenceFields):
     year_from: int = Field(default=2025, ge=1900, le=2100)
     enable_literature: bool = True
     quick_mode: bool = False
     keywords: list[str] = Field(default_factory=list)
     topic: Optional[str] = None
-    search_mode: Literal["keyword", "deep"] = "keyword"
+    search_mode: SearchMode = "keyword"
     deep_rounds: int = Field(default=3, ge=1, le=5)
+    benchmark_source: str = ""
 
     @field_validator("keywords")
     @classmethod
@@ -26,6 +55,17 @@ class CreateTask(BaseModel):
     @model_validator(mode="after")
     def validate_search_input(self):
         self.topic = (self.topic or "").strip() or None
+        if self.search_mode == "benchmark":
+            self.benchmark_source = " ".join(self.benchmark_source.split())
+            if not self.benchmark_source:
+                raise ValueError("基准追踪需要论文链接、arXiv 编号或题名")
+            self.topic = self.benchmark_source
+            self.keywords = [self.benchmark_source]
+        if self.search_mode == "conference":
+            if not self.conference_venue or not self.conference_year:
+                raise ValueError("会议研究需要会议名称和举办年份")
+            self.topic = f"{self.conference_venue} {self.conference_year}"
+            self.keywords = [self.topic]
         if self.search_mode == "deep" and not self.topic:
             raise ValueError("深度检索模式需要提供主题")
         if self.search_mode == "keyword" and not self.keywords:
@@ -39,6 +79,13 @@ class PaperInfo(BaseModel):
     url: Optional[str] = None
     pdf_url: Optional[str] = None
     paper_id: Optional[str] = None
+    conference_paper_id: str | None = None
+    abstract: str = ""
+    abstract_source: str | None = None
+    abstract_url: str | None = None
+    doi: str | None = None
+    openalex_id: str | None = None
+    referenced_works: list[str] = Field(default_factory=list)
     summary_cn: Optional[str] = None
     relevance_score: Optional[int] = None
     year: Optional[str] = None
@@ -53,7 +100,7 @@ class PaperInfo(BaseModel):
     cites_seeds: list[str] = Field(default_factory=list)
 
 
-class TaskInfo(BaseModel):
+class TaskInfo(ConferenceFields):
     id: str
     year_from: int = 2025
     status: str  # pending / running / completed / failed / cancelled
@@ -67,8 +114,9 @@ class TaskInfo(BaseModel):
     papers: list[PaperInfo] = Field(default_factory=list)
     enable_literature: bool = True
     topic: Optional[str] = None
-    search_mode: Literal["keyword", "deep"] = "keyword"
+    search_mode: SearchMode = "keyword"
     deep_rounds: int = 3
+    benchmark_source: str = ""
 
 
 class DownloadPapersRequest(BaseModel):

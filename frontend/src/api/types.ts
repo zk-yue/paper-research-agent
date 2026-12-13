@@ -10,6 +10,8 @@ export interface PaperInfo {
   url?: string;
   pdf_url?: string;
   paper_id?: string;
+  conference_paper_id?: string;
+  abstract?: string;
   summary_cn?: string;
   relevance_score?: number;
   year?: string;
@@ -24,7 +26,92 @@ export interface PaperInfo {
   citation_from?: Array<{ title?: string; paper_id?: string | null; openalex_id?: string | null }>;
 }
 
-export type SearchMode = 'keyword' | 'deep';
+export type SearchMode = 'keyword' | 'deep' | 'conference' | 'benchmark';
+
+export interface BenchmarkScore {
+  method?: string;
+  task: string;
+  setting?: string;
+  value: string;
+  quote?: string;
+}
+
+export interface BenchmarkComparison {
+  task: string;
+  setting?: string;
+  follower_value: string;
+  seed_best?: string;
+  seed_method?: string;
+  beats: 'higher' | 'lower' | 'tie' | 'mixed' | 'unknown' | string;
+  reason?: string;
+}
+
+export interface BenchmarkEvidence {
+  quote?: string;
+  context_quote?: string;
+  comparisons?: BenchmarkComparison[];
+}
+
+export interface BenchmarkRow {
+  title: string;
+  authors?: string;
+  year?: string;
+  url?: string;
+  paper_id?: string;
+  relation: 'evaluated' | 'mentions' | 'cites_only' | string;
+  channels?: string[];
+  evidence_level?: string;
+  beats?: string;
+  evidence?: BenchmarkEvidence[];
+}
+
+export interface BenchmarkReport {
+  name: string;
+  source: string;
+  seed: { title?: string; url?: string; year?: string; arxiv_id?: string; openalex_id?: string };
+  aliases?: string[];
+  tasks?: string[];
+  seed_results?: BenchmarkScore[];
+  rows?: BenchmarkRow[];
+  coverage?: {
+    queries?: string[];
+    name_hits?: number;
+    citation_total?: number;
+    citation_returned?: number;
+    citation_truncated?: boolean;
+    candidates?: number;
+    fulltext_checked?: number;
+    fulltext_unavailable?: number;
+    warnings?: string[];
+  };
+  markdown?: string;
+}
+
+export interface Proceedings {
+  source_url: string;
+  source_kind: string;
+  coverage: string;
+  expected_count?: number | null;
+  paper_count: number;
+  abstract_count: number;
+  warnings?: string[];
+}
+
+export interface ConferenceTheme {
+  id: string;
+  title: string;
+  summary: string;
+  count: number;
+  share: number;
+  paper_ids: string[];
+}
+
+export interface ConferenceTrends {
+  markdown: string;
+  classified_count: number;
+  total_papers: number;
+  themes: ConferenceTheme[];
+}
 
 export interface TaskInfo {
   id: string;
@@ -33,7 +120,7 @@ export interface TaskInfo {
   steps: StepInfo[];
   created_at: string;
   completed_at: string | null;
-  results: Record<string, unknown> | null;
+  results: (Record<string, unknown> & { proceedings?: Proceedings; conference_trends?: ConferenceTrends; benchmark_report?: BenchmarkReport }) | null;
   error: string | null;
   quick_mode: boolean;
   keywords: string[];
@@ -42,17 +129,36 @@ export interface TaskInfo {
   topic?: string | null;
   search_mode?: SearchMode;
   deep_rounds?: number;
+  conference_venue?: string | null;
+  conference_year?: number | null;
+  conference_focuses?: string[];
+  benchmark_source?: string;
 }
 
-export interface CreateTask {
+export interface CreateSearchTask {
   year_from: number;
   enable_literature: boolean;
   quick_mode: boolean;
   keywords: string[];
   topic?: string | null;
-  search_mode?: SearchMode;
+  search_mode?: 'keyword' | 'deep';
   deep_rounds?: number;
 }
+
+export interface CreateConferenceTask {
+  search_mode: 'conference';
+  conference_venue: string;
+  conference_year: number;
+  conference_focuses: string[];
+}
+
+export interface CreateBenchmarkTask {
+  search_mode: 'benchmark';
+  benchmark_source: string;
+  year_from: number;
+}
+
+export type CreateTask = CreateSearchTask | CreateConferenceTask | CreateBenchmarkTask;
 
 export type WsMessage =
   | { type: 'init'; task: TaskInfo }

@@ -1,9 +1,12 @@
 import SearchAudit from '../components/task-detail/SearchAudit'
 import SearchPlan from '../components/task-detail/SearchPlan'
 import PaperAbstract from '../components/task-detail/PaperAbstract'
+import ConferenceResults from '../components/task-detail/ConferenceResults'
+import BenchmarkResults from '../components/task-detail/BenchmarkResults'
 import StatusBadge from '../components/ui/StatusBadge'
-import { filterPapers, toggleVisibleSelection, downloadCounts } from '../lib/research'
-import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react'
+import { arxivIdentifier, filterPapers, toggleVisibleSelection, downloadCounts, taskTitle } from '../lib/research'
+import { pageOf } from '../lib/conference'
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import SimpleMarkdown from '../components/ui/MarkdownContent'
 import ReviewWorkspace from '../components/task-detail/ReviewWorkspace'
@@ -51,6 +54,7 @@ export default function TaskDetail() {
   const [task, setTask] = useState<TaskInfo | null>(null)
   const [paperQuery, setPaperQuery] = useState('')
   const [paperSort, setPaperSort] = useState('original')
+  const [paperPage, setPaperPage] = useState(1)
   const [actionError, setActionError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -260,17 +264,33 @@ export default function TaskDetail() {
     }
   }
 
+  const conference = task?.search_mode === 'conference'
+  const benchmark = task?.search_mode === 'benchmark'
   const tabs: { key: TaskTab; label: string }[] = [
     { key: 'progress', label: '执行进度' },
-    { key: 'papers', label: '论文列表' },
-    { key: 'results', label: '结果' },
-    { key: 'ideas', label: '研究构思' },
+    { key: 'papers', label: conference ? '主会论文集' : benchmark ? '后续论文' : '论文列表' },
+    { key: 'results', label: conference ? '会议趋势' : benchmark ? '结果对照' : '结果' },
+    { key: 'ideas', label: conference ? '专题与构思' : '研究构思' },
     { key: 'review', label: '综述撰写' },
     { key: 'prompt', label: 'Prompt' },
     { key: 'log', label: '日志' },
   ]
 
-  const visiblePapers = filterPapers(task?.papers || [], paperQuery, paperSort)
+  function showTheme(id: string) {
+    setPaperQuery('')
+    setPaperPage(1)
+    setSearchParams(current => {
+      const next = searchWithTaskTab(current, 'papers')
+      if (id) next.set('theme', id)
+      else next.delete('theme')
+      return next
+    })
+  }
+  const theme = task?.results?.conference_trends?.themes?.find(item => item.id === searchParams.get('theme'))
+  const matchedPapers = useMemo(() => filterPapers(task?.papers || [], paperQuery, paperSort, theme?.paper_ids),
+    [task?.papers, paperQuery, paperSort, theme?.paper_ids])
+  const pagination = pageOf(matchedPapers, paperPage, 50)
+  const visiblePapers = conference ? pagination.rows : matchedPapers
   const allVisibleSelected = visiblePapers.length > 0 && visiblePapers.every(({ index }) => selectedPapers.has(index))
   const handleSelectAll = () => {
     setSelectedPapers(previous => toggleVisibleSelection(previous, visiblePapers.map(({ index }) => index)))
@@ -325,7 +345,7 @@ export default function TaskDetail() {
   const resultKeys = Object.keys(results).filter((k) => {
     if (!results[k]) return false
     if (k === 'literature_review' && results.deep_research_summary) return false
-    if (['iteration_log', 'topic_plan', 'custom_reviews', 'screening', 'coverage_status'].includes(k)) return false
+    if (['iteration_log', 'topic_plan', 'custom_reviews', 'screening', 'coverage_status', 'benchmark_report'].includes(k)) return false
     return true
   })
 
@@ -339,7 +359,7 @@ export default function TaskDetail() {
         <div className="flex items-start justify-between gap-4 mb-2">
           <div>
             <h1 className="text-2xl font-semibold text-gray-900 break-words">
-              {isDeepMode && task.topic ? task.topic : (task.keywords || []).join(', ')}
+              {conference || isDeepMode || benchmark ? taskTitle(task) : (task.keywords || []).join(', ')}
             </h1>
             <div className="flex items-center gap-2 mt-1">
               <p className="text-sm text-gray-400">ID: {task.id}</p>
@@ -456,7 +476,7 @@ export default function TaskDetail() {
                     <span className="text-xs text-red-600">出错</span>
                   )}
                 </div>
-                {i === 0 && <SearchPlan task={task} />}
+                {!conference && i === 0 && <SearchPlan task={task} />}
                 {/* Streaming content preview */}
                 {step.status === 'running' && streamContent && (
                   <div className="mt-3 p-3 bg-white/70 rounded-lg max-h-48 overflow-y-auto border border-blue-100">
@@ -474,10 +494,19 @@ export default function TaskDetail() {
 
       {tab === 'papers' && (
         <div>
+          {theme && <p className="mb-3 flex flex-wrap items-center gap-3 text-sm text-slate-700">
+            主题 · {theme.title}
+            <button className="text-blue-700 hover:underline" onClick={() => showTheme('')}>查看全部主题</button>
+          </p>}
           <div className="panel flex flex-wrap items-center gap-3 p-3 mb-4">
-            <input aria-label="搜索论文" placeholder="搜索标题、作者或中文摘要" className="form-input min-w-48 flex-1" value={paperQuery} onChange={e => setPaperQuery(e.target.value)} />
-            <select aria-label="论文排序" className="form-input !w-auto" value={paperSort} onChange={e => setPaperSort(e.target.value)}><option value="original">原始顺序</option><option value="relevance">相关度优先</option><option value="year">年份最新</option></select>
-            <span className="text-xs text-slate-500">{visiblePapers.length} / {task.papers?.length || 0} 篇</span>
+            <input aria-label="搜索论文" placeholder="搜索标题、作者或摘要" className="form-input min-w-48 flex-1" value={paperQuery} onChange={e => { setPaperPage(1); setPaperQuery(e.target.value) }} />
+            {!conference && <select aria-label="论文排序" className="form-input !w-auto" value={paperSort} onChange={e => setPaperSort(e.target.value)}><option value="original">原始顺序</option><option value="relevance">相关度优先</option><option value="year">年份最新</option></select>}
+            <span className="text-xs text-slate-500">{matchedPapers.length} / {task.papers?.length || 0} 篇</span>
+            {conference && pagination.pages > 1 && <nav className="flex items-center gap-2 text-xs" aria-label="论文目录分页">
+              <button className="btn-secondary" disabled={pagination.page === 1} onClick={() => setPaperPage(pagination.page - 1)}>上一页</button>
+              <span>{pagination.page} / {pagination.pages}</span>
+              <button className="btn-secondary" disabled={pagination.page === pagination.pages} onClick={() => setPaperPage(pagination.page + 1)}>下一页</button>
+            </nav>}
           </div>
           {/* Download controls */}
           {task.papers && task.papers.length > 0 && (
@@ -488,7 +517,7 @@ export default function TaskDetail() {
                   onClick={handleSelectAll}
                   className="text-sm text-blue-600 hover:text-blue-500 font-medium"
                 >
-                  {allVisibleSelected ? '取消当前选择' : '全选当前结果'}
+                  {conference ? (allVisibleSelected ? '取消本页选择' : '全选本页') : (allVisibleSelected ? '取消当前选择' : '全选当前结果')}
                 </button>
                 <span className="text-sm text-gray-400">
                   已选 {selectedPapers.size}/{task.papers?.length || 0}
@@ -499,7 +528,7 @@ export default function TaskDetail() {
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-              <button className="btn-secondary" disabled={isRunning || !selectedPapers.size} onClick={() => setTab('ideas')}>用所选论文构思</button>
+              {!conference && <button className="btn-secondary" disabled={isRunning || !selectedPapers.size} onClick={() => setTab('ideas')}>用所选论文构思</button>}
               <button className="btn-secondary" disabled={!selectedPapers.size} onClick={() => { setReviewSelected(new Set(selectedPapers)); setTab('review') }}>用所选论文撰写综述</button>
               <button
                 onClick={handleDownloadSelected}
@@ -554,7 +583,7 @@ export default function TaskDetail() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <h3 className="text-sm font-medium text-gray-900 mb-1 flex items-center gap-2">
-                        <span>{paper.title}</span>
+                        <span>{conference && <span className="mr-2 font-mono text-xs text-slate-500">{i + 1}</span>}{paper.title}</span>
                         {reviewSelected.has(i) && (
                           <span className="text-xs px-2 py-0.5 bg-purple-50 text-purple-600 rounded font-medium whitespace-nowrap">
                             待综述
@@ -562,8 +591,8 @@ export default function TaskDetail() {
                         )}
                       </h3>
                       <p className="text-xs text-gray-400 mb-2 truncate">{paper.authors}</p>
-                      {paper.summary_cn && (
-                        <PaperAbstract text={paper.summary_cn} />
+                      {(paper.summary_cn || paper.abstract) && (
+                        <PaperAbstract text={(paper.summary_cn || paper.abstract)!} />
                       )}
                       {paper.relevance_reason && (
                         <p className="text-xs text-gray-500 mt-1.5 italic">相关理由：{paper.relevance_reason}</p>
@@ -603,9 +632,9 @@ export default function TaskDetail() {
                             第 {paper.discovery_round} 轮发现
                           </span>
                         )}
-                        {paper.paper_id && (
+                        {arxivIdentifier(paper.paper_id) && (
                           <span className="text-xs px-2 py-0.5 bg-gray-100 text-gray-500 rounded">
-                            arxiv: {paper.paper_id}
+                            arXiv: {arxivIdentifier(paper.paper_id)}
                           </span>
                         )}
                         <button
@@ -630,6 +659,7 @@ export default function TaskDetail() {
                     {paper.url && (
                       <a
                         href={paper.url}
+                        onClick={event => event.stopPropagation()}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-xs text-blue-600 hover:text-blue-500 whitespace-nowrap"
@@ -651,7 +681,9 @@ export default function TaskDetail() {
         <IdeaWorkspace task={task} selectedPapers={selectedPapers} onSelectPapers={() => setTab('papers')} />
       </Suspense>}
 
-      {tab === 'results' && (
+      {tab === 'results' && conference && <ConferenceResults task={task} showTheme={showTheme} />}
+      {tab === 'results' && benchmark && <BenchmarkResults task={task} />}
+      {tab === 'results' && !conference && !benchmark && (
         <div>
           <SearchAudit task={task} />
           {resultKeys.length > 0 ? (

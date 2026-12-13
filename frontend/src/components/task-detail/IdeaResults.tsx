@@ -1,4 +1,8 @@
+import { useState } from 'react'
 import type { CandidateAction, IdeaCandidate, IdeaCitation, IdeaRun } from '../../api/ideas'
+import type { PaperInfo } from '../../api/types'
+import { filterPapers } from '../../lib/research'
+import { pageOf } from '../../lib/conference'
 import MarkdownContent from '../ui/MarkdownContent'
 
 const levelLabels: Record<string, string> = {
@@ -162,12 +166,49 @@ function ResearchRecord({ run }: { run: IdeaRun }) {
   </section>
 }
 
-export default function IdeaResults({ run, busy, onAction }: {
-  run: IdeaRun; busy: boolean; onAction: (action: CandidateAction, id: string) => void
+function MatchedPapers({ report, papers }: { report: NonNullable<IdeaRun['conference_report']>; papers: PaperInfo[] }) {
+  const [requestedPage, setPage] = useState(1)
+  const [representativesOnly, setRepresentativesOnly] = useState(false)
+  const representatives = new Set(report.conference_paper_ids || [])
+  const allIds = report.matched_paper_ids ?? [...representatives]
+  const ids = representativesOnly ? [...representatives] : allIds
+  const hits = filterPapers(papers, '', 'original', ids)
+  const { page, pages, rows } = pageOf(hits, requestedPage, 20)
+  return <details className="mt-4 border-t border-slate-100 pt-4 text-sm">
+    <summary className="cursor-pointer font-medium text-slate-800">
+      {report.matched_paper_ids ? '查看会内匹配论文' : '查看会内代表论文'}（{allIds.length} 篇）
+    </summary>
+    {report.matched_paper_ids && representatives.size > 0 && <label className="mt-3 flex items-center gap-2 text-slate-600">
+      <input type="checkbox" checked={representativesOnly} onChange={e => { setPage(1); setRepresentativesOnly(e.target.checked) }} />
+      仅显示代表论文（{representatives.size} 篇）
+    </label>}
+    <ul className="mt-2 divide-y divide-slate-100">{rows.map(({ paper, index }) => <li className="flex items-baseline gap-2 py-2" key={paper.conference_paper_id}>
+      <span className="shrink-0 font-mono text-xs text-slate-500">{index + 1}</span>
+      <div><Source title={paper.title} url={paper.url} />
+        {representatives.has(paper.conference_paper_id || '') && <span className="ml-2 text-xs text-slate-500">代表论文</span>}
+      </div>
+    </li>)}</ul>
+    {!ids.length && <p className="text-slate-500">本专题尚未匹配到会内论文。</p>}
+    {ids.length > hits.length && <p className="text-amber-800">还有 {ids.length - hits.length} 条引用未能在当前目录中定位。</p>}
+    {pages > 1 && <nav className="mt-3 flex items-center gap-3" aria-label="专题匹配论文分页">
+      <button className="btn-secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
+      <span className="text-xs text-slate-500">{page} / {pages}</span>
+      <button className="btn-secondary" disabled={page === pages} onClick={() => setPage(page + 1)}>下一页</button>
+    </nav>}
+  </details>
+}
+
+export default function IdeaResults({ run, busy, papers, onAction }: {
+  run: IdeaRun; busy: boolean; papers?: PaperInfo[]; onAction: (action: CandidateAction, id: string) => void
 }) {
   const candidates = run.candidates || []
   const groups = [['shortlisted', '入围想法'], ['uncertain', '待核实'], ['rejected', '已淘汰']] as const
   return <>
+    {run.conference_report?.markdown && <section className="panel p-5 sm:p-6">
+      <h3 className="font-semibold text-slate-900">专题调研 · {run.conference_report.focus}</h3>
+      <MarkdownContent text={run.conference_report.markdown} />
+      <MatchedPapers report={run.conference_report} papers={papers || []} />
+    </section>}
     {groups.map(([value, label]) => {
       const items = candidates.filter(c => c.verdict === value)
       if (value === 'shortlisted') items.sort((a, b) => (b.priority || 0) - (a.priority || 0) || (b.closest_work?.length || 0) - (a.closest_work?.length || 0) || a.id.localeCompare(b.id))

@@ -26,6 +26,8 @@ A useful literature review needs more than fluent prose. It needs the queries th
 | --- | --- |
 | **Start with a question** | Inspect concept groups, alternative branches, synonyms, and search queries generated from a natural-language topic, or supply keywords directly. |
 | **See retrieval limits** | Query arXiv and OpenAlex independently, merge duplicate records, and inspect errors, rate limits, truncation, and papers added in each round. |
+| **Explore a conference edition** | Select a venue and year to inspect the main-conference directory, topic counts and coverage. Add independent robotics research topics to the same edition, e.g. `paper-research-client conference start CoRL 2026 --focus WAM --focus VLA`. |
+| **Follow a benchmark** | Start from a paper, project page, or arXiv id and collect later work that reports results on that benchmark. Comparisons stay tied to the original task and setting, e.g. `paper-research-client benchmark start https://univtac.github.io/ --year-from 2026`. |
 | **Review screening decisions** | Separate directly relevant papers, supporting reading, pending review, and exclusions, with title/abstract evidence. |
 | **Read available source material** | Prefer arXiv HTML full text, then reuse existing local PDFs, then fall back to explicitly labeled original abstracts. |
 | **Draft detailed surveys** | Organize thematic chapters, comparison tables, an introduction, and a discussion with stable citation IDs and coverage checks. |

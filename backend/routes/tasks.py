@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 
 from backend.executor import execute_task
 from backend.schemas import (
@@ -11,23 +12,10 @@ router = APIRouter(tags=["tasks"])
 
 @router.post("/api/tasks")
 async def create_task(req: CreateTask):
-    keywords = req.keywords
-    topic = (req.topic or "").strip() or None
-    if req.search_mode == "deep":
-        if not topic:
-            raise HTTPException(status_code=400, detail="深度检索模式需要提供主题")
-        if not keywords:
-            keywords = [topic]
-    task = task_manager.create_task(
-        year_from=req.year_from,
-        enable_literature=req.enable_literature,
-        quick_mode=req.quick_mode,
-        keywords=keywords,
-        topic=topic,
-        search_mode=req.search_mode,
-        deep_rounds=req.deep_rounds,
-    )
-    # Start execution in background
+    fields = req.model_dump()
+    if req.search_mode == "deep" and not req.keywords:
+        fields["keywords"] = [req.topic]
+    task = task_manager.create_task(**fields)
     task_manager.start_task(task.id, execute_task(task.id))
     return {"task_id": task.id}
 
@@ -51,6 +39,8 @@ async def get_task(task_id: str):
     task = task_manager.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.search_mode == "conference":
+        return task
     # Populate paper_id from URL if missing
     import re as _re
 
@@ -61,6 +51,60 @@ async def get_task(task_id: str):
             if m:
                 p.paper_id = m.group(1)
     return task
+
+
+def _conference_with_trends(task_id: str):
+    task = task_manager.get_task(task_id)
+    if not task or task.search_mode != "conference":
+        raise HTTPException(404, detail="未找到会议研究任务")
+    if not (task.results or {}).get("conference_trends"):
+        raise HTTPException(409, detail=task.error or "会议趋势报告尚未生成")
+    return task
+
+
+@router.get("/api/tasks/{task_id}/conference/trends")
+def get_conference_trends(task_id: str):
+    task = _conference_with_trends(task_id)
+    return {
+        "proceedings": task.results["proceedings"],
+        "conference_trends": task.results["conference_trends"],
+    }
+
+
+@router.get("/api/tasks/{task_id}/conference/export")
+def export_conference_trends(task_id: str):
+    from backend.conference_runner import export_trends
+
+    task = _conference_with_trends(task_id)
+    return Response(
+        export_trends(task),
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition": f'attachment; filename="{task.conference_venue}-{task.conference_year}.md"'
+        },
+    )
+
+
+def _benchmark_ready(task_id: str):
+    task = task_manager.get_task(task_id)
+    if not task or task.search_mode != "benchmark":
+        raise HTTPException(404, detail="未找到基准追踪任务")
+    if not (task.results or {}).get("benchmark_report"):
+        raise HTTPException(409, detail=task.error or "对照结果尚未生成")
+    return task
+
+
+@router.get("/api/tasks/{task_id}/benchmark/export")
+def export_benchmark(task_id: str):
+    from backend.benchmark_runner import export_filename
+
+    task = _benchmark_ready(task_id)
+    report = task.results["benchmark_report"]
+    return Response(
+        report["markdown"],
+        media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="{export_filename(report)}"'},
+    )
 
 
 @router.delete("/api/tasks/{task_id}")
@@ -78,7 +122,7 @@ async def delete_task(task_id: str):
     keywords = task.keywords if task else []
     # delete_task handles running tasks by cancelling them first
     deleted = task_manager.delete_task(task_id)
-    if deleted and year_from is not None:
+    if deleted and year_from is not None and task.search_mode not in {"conference", "benchmark"}:
         from history import delete_history_by_task
 
         deleted_history = delete_history_by_task(keywords, year_from)
@@ -95,14 +139,6 @@ async def retry_task(task_id: str):
 
     if task.status in {"pending", "running"}:
         raise HTTPException(status_code=409, detail="任务正在运行，请先停止或等待完成")
-    new_task = task_manager.create_task(
-        year_from=task.year_from,
-        enable_literature=task.enable_literature,
-        quick_mode=task.quick_mode,
-        keywords=task.keywords,
-        topic=getattr(task, "topic", None),
-        search_mode=getattr(task, "search_mode", "keyword"),
-        deep_rounds=getattr(task, "deep_rounds", 3),
-    )
+    new_task = task_manager.create_task(**task.model_dump(include=set(CreateTask.model_fields)))
     task_manager.start_task(new_task.id, execute_task(new_task.id))
     return {"task_id": new_task.id}

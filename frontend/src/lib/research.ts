@@ -1,6 +1,18 @@
 import type { PaperInfo, TaskSummary } from '../api/types'
 
-export function taskTitle(task: { topic?: string | null; keywords: string[] }) {
+export function arxivIdentifier(value?: string) {
+  return /^(?:arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z.-]*\/\d{7}(?:v\d+)?)$/i.exec(value || '')?.[1]
+}
+
+export function taskTitle(task: Pick<TaskSummary, 'topic' | 'keywords' | 'conference_venue' | 'conference_year' | 'search_mode'>) {
+  if (task.search_mode === 'conference' && task.conference_venue && task.conference_year) {
+    return `${task.conference_venue} ${task.conference_year} 会议研究`
+  }
+  if (task.search_mode === 'benchmark') {
+    const name = task.topic?.trim() || ''
+    if (!name || /^https?:\/\//i.test(name) || /^(?:arxiv:)?\d{4}\.\d{4,5}$/i.test(name)) return '基准追踪'
+    return `${name} 基准追踪`
+  }
   return task.topic?.trim() || task.keywords.join(' · ') || '未命名研究'
 }
 export function filterTasks(
@@ -30,13 +42,15 @@ export function filterTasks(
         : b.created_at.localeCompare(a.created_at),
     )
 }
-export function filterPapers(papers: PaperInfo[], query: string, sort: string) {
+export function filterPapers(papers: PaperInfo[], query: string, sort: string, conferenceIds?: string[]) {
   const term = query.trim().toLocaleLowerCase()
+  const memberIds = conferenceIds ? new Set(conferenceIds) : null
   // Carry the original index through filtering/sorting: API selections use it.
   const rows = papers
     .map((paper, index) => ({ paper, index }))
+    .filter(({ paper }) => !memberIds || memberIds.has(paper.conference_paper_id || ''))
     .filter(({ paper }) =>
-      `${paper.title} ${paper.authors} ${paper.summary_cn || ''}`
+      `${paper.title} ${paper.authors} ${paper.summary_cn || ''} ${paper.abstract || ''} ${paper.conference_paper_id || ''}`
         .toLocaleLowerCase()
         .includes(term),
     )

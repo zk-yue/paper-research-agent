@@ -156,6 +156,11 @@ def _crossref(query, year):
             )
 
 
+def venue_profile(venue):
+    name, scope, url = _VENUES[venue]
+    return {"id": venue, "name": name, "scope": scope, "scope_url": url}
+
+
 def venue_context(topic, candidates=None):
     """Return source-backed examples for a later fit assessment, or explicit coverage gaps."""
     year = datetime.now(timezone.utc).year
@@ -170,14 +175,11 @@ def venue_context(topic, candidates=None):
     terms = _terms(" ".join([topic, *queries]))
     venues = {
         v: {
-            "id": v,
-            "name": name,
-            "scope": scope,
-            "scope_url": url,
+            **venue_profile(v),
             "category": "指定机器人会议" if v in _ROBOTICS else "CCF-A",
             "papers": [],
         }
-        for v, (name, scope, url) in _VENUES.items()
+        for v in _VENUES
     }
     gaps = []
     # CoRL's PMLR volume is fixed to a verified edition. RSS volumes are annual (I = 2005).

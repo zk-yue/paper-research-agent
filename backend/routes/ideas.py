@@ -3,6 +3,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from backend import idea_service as service
+from backend.task_manager import task_manager
 
 router = APIRouter(prefix="/api/tasks/{task_id}/ideas", tags=["ideas"])
 
@@ -18,6 +19,11 @@ class SelectCandidate(BaseModel):
 
 @router.post("")
 async def create_idea(task_id: str, req: CreateIdea):
+    task = task_manager.get_task(task_id)
+    if task and task.search_mode == "conference":
+        from backend.conference_runner import submit_focus
+
+        return {"idea_id": submit_focus(task, req.focus, req.paper_indices)}
     return {"idea_id": service.start(task_id, req.paper_indices, req.focus)}
 
 

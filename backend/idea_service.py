@@ -62,11 +62,17 @@ def get_idea(task_id, idea_id):
     _task(task_id)
     path = _dir(task_id, idea_id) / "state.json"
     try:
-        return _read(path)
+        state = _read(path)
     except FileNotFoundError as exc:
         raise IdeaError(404, "未找到 Idea 作业") from exc
     except (OSError, ValueError) as exc:
         raise IdeaError(500, "无法读取该 Idea 作业的状态文件") from exc
+    if state.get("conference_report") and state.get("candidates"):
+        from backend.idea_pipeline import ground_conference_rationale
+
+        for candidate in state["candidates"]:
+            ground_conference_rationale(candidate)
+    return state
 
 
 def _save(root, state):
@@ -126,7 +132,13 @@ def _freeze(task, state, root):
     source = task.model_dump(exclude={"results"})
     source["results"] = {
         key: task.results[key]
-        for key in ("screening", "topic_plan", "coverage_status")
+        for key in (
+            "screening",
+            "topic_plan",
+            "coverage_status",
+            "proceedings",
+            "conference_trends",
+        )
         if key in (task.results or {})
     }
     atomic_write_json(root / "input.json", source)
@@ -306,13 +318,16 @@ async def shutdown_ideas():
 
 def render_markdown(state):
     proposal = state.get("proposal") or {}
+    report = (state.get("conference_report") or {}).get("markdown", "")
     if proposal.get("markdown") and proposal.get("candidate_id") == state.get("selected_id"):
-        return proposal["markdown"]
+        return "\n\n".join(filter(None, (report, proposal["markdown"])))
     research = state.get("research") or {}
     venues = state.get("venues") or {}
-    if not state["candidates"] and not research and state["status"] != "done":
+    if not state["candidates"] and not research and not report and state["status"] != "done":
         raise IdeaError(409, "尚无可导出的记录")
     lines = ["# 研究候选", "", f"任务 {state['task_id']} · Idea {state['id']} · {state['status']}"]
+    if report:
+        lines.extend(["", report])
     if state.get("message"):
         lines.extend(["", state["message"]])
     if state["status"] == "done" and not any(

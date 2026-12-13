@@ -642,3 +642,52 @@ def test_every_candidate_is_screened_and_late_duplicate_reaches_comparison(
     assert any(
         w["source_id"] == duplicate_id and w["overlap"] == "duplicate" for w in idea["closest_work"]
     )
+
+
+def test_conference_rejection_requires_a_semantically_verified_duplicate(scenario, monkeypatch):
+    task, model, _ = scenario
+    # Re-evaluate an existing candidate through the same round used by extend.
+    state = {"paper_indices": [0]}
+    run = pipeline._Run(task, state, lambda patch: None, lambda: False)
+    run.seed()
+    run.conference = True
+    idea = {
+        **dict.fromkeys(pipeline.DRAFT_FIELDS, "A new slip experiment"),
+        "id": "C01",
+        "closest_work": [],
+        "queries": ["slip tactile"],
+        "objections": ["需要匹配初始条件。"],
+    }
+    state["candidates"] = [idea]
+    original = model.invoke
+
+    def respond(messages):
+        system = messages[0]["content"]
+        if "对照候选机制" in system:
+            assert "2至5个" in system
+            value = json.loads(original(messages).content)
+            value["closest_work"][0]["overlap"] = "duplicate"
+            value.update(
+                verdict="rejected",
+                rationale="模型断言已有工作完成相同实验",
+                next_queries=[
+                    "SALT",
+                    "tactile control",
+                    "(tactile OR force)",
+                    "an overly long sentence about a robotics experiment",
+                ],
+            )
+            return SimpleNamespace(content=json.dumps(value))
+        if "独立核对" in system:
+            return SimpleNamespace(
+                content=json.dumps({"supported": [2], "objections": ["引文仅支持共享训练信号。"]})
+            )
+        return original(messages)
+
+    monkeypatch.setattr(model, "invoke", respond)
+    run.round(idea, 1, idea["queries"])
+    assert idea["assessment"] == idea["verdict"] == "uncertain"
+    assert idea["closest_work"] and all(w["overlap"] == "related" for w in idea["closest_work"])
+    assert "模型断言" not in idea["rationale"]
+    assert idea["objections"] == ["需要匹配初始条件。", "引文仅支持共享训练信号。"]
+    assert idea["next_queries"] == ["SALT", "tactile control"]

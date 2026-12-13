@@ -274,8 +274,13 @@ def _arxiv_html_url(paper: dict) -> str | None:
     match = re.fullmatch(r"(?:arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?)", value, re.I)
     if match:
         identifiers.append(match.group(1))
-    for field in ("url", "pdf_url"):
+    for field in ("abstract_url", "url", "pdf_url"):
         parsed = urlsplit(str(paper.get(field) or ""))
+        if parsed.hostname in {"doi.org", "dx.doi.org"}:
+            match = re.fullmatch(r"/10\.48550/arxiv\.(\d{4}\.\d{4,5}(?:v\d+)?)", parsed.path, re.I)
+            if match:
+                identifiers.append(match.group(1))
+            continue
         if parsed.hostname not in {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}:
             continue
         match = re.fullmatch(r"/(?:abs|pdf|html)/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?", parsed.path)
@@ -564,7 +569,7 @@ def _source_passages(record: dict, *, reread_pdf: bool = False) -> list[dict]:
             "kind": "abstract",
             "section": "Abstract",
             "anchor": "",
-            "url": record.get("url", ""),
+            "url": record.get("abstract_url") or record.get("url", ""),
         }
         for i, text in enumerate(_chunks(record.get("abstract", "")), 1)
     ]
@@ -777,6 +782,7 @@ def prepare_evidence(
             "url": paper.get("url") or original.get("url") or "",
             "pdf_path": pdf_path,
             "abstract": abstract,
+            "abstract_url": original.get("abstract_url") or paper.get("abstract_url"),
             "source_level": "abstract" if abstract else "metadata",
             "source_format": "abstract" if abstract else "metadata",
             "source_hash": hashlib.sha256(

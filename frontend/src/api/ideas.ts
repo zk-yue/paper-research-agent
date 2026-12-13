@@ -65,6 +65,12 @@ export interface IdeaQuery {
 }
 
 export interface IdeaRun extends IdeaSummary {
+  conference_report?: {
+    markdown: string
+    focus: string
+    matched_paper_ids?: string[]
+    conference_paper_ids: string[]
+  }
   candidates?: IdeaCandidate[]
   error?: string
   proposal?: { markdown?: string; candidate_id?: string } | null
@@ -97,7 +103,7 @@ export interface IdeaRun extends IdeaSummary {
 const collection = (task: string) => '/tasks/' + encodeURIComponent(task) + '/ideas'
 const run = (task: string, id: string) => collection(task) + '/' + encodeURIComponent(id)
 
-export const createIdea = (task: string, indices: number[] = [], focus = '') =>
+export const createIdea = (task: string, indices?: number[], focus = '') =>
   request<{idea_id: string}>(collection(task), { method: 'POST', body: { paper_indices: indices, focus } })
 export const listIdeas = (task: string, signal?: AbortSignal) => request<IdeaSummary[]>(collection(task), { signal })
 export const getIdea = (task: string, id: string, signal?: AbortSignal) => request<IdeaRun>(run(task, id), { signal })

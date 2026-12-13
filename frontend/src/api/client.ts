@@ -17,6 +17,8 @@ export async function cancelTask(id: string): Promise<void> {
   await request(`${taskPath(id)}/cancel`, post());
 }
 export const retryTask = (id: string) => request<{ task_id: string }>(`${taskPath(id)}/retry`, post());
+export const conferenceExportUrl = (id: string) => `/api${taskPath(id)}/conference/export`;
+export const benchmarkExportUrl = (id: string) => `/api${taskPath(id)}/benchmark/export`;
 export const expandKeywords = (keywords: string[]) => request<{ keywords: string[] }>('/expand-keywords', post({ keywords }));
 
 export { subscribeWs } from './websocket';

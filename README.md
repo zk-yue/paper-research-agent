@@ -26,6 +26,7 @@
 | --- | --- |
 | **从问题开始** | 输入自然语言主题，查看概念组、同义表达、备选分支与查询词；也支持直接输入关键词。 |
 | **看清检索范围** | 分别查询 arXiv 与 OpenAlex，合并重复记录，查看来源错误、限流、截断和各轮新增论文。 |
+| **追踪一个 benchmark** | 从论文、项目页或 arXiv 编号出发，找出报告了该基准结果的后续工作，并对照原文数字。例如 `paper-research-client benchmark start https://univtac.github.io/ --year-from 2026`。 |
 | **审查筛选理由** | 将直接相关、补充阅读、待复核和排除条目分开展示，保留标题与摘要证据。 |
 | **优先读取原文** | 优先访问 arXiv HTML 全文；其次复用已有 PDF，再降级到明确标注的原始摘要。 |
 | **生成详细综述** | 按研究问题组织多章正文、比较表、导论和综合讨论，维护固定引用编号并检查引用覆盖。 |
@@ -139,6 +140,34 @@ paper-research-client export TASK_ID REVIEW_ID -o review.md
 ```
 
 将示例中的 ID 换成提交命令返回的值。可用 `list` 找回任务，用 `status` 查看检索和各版综述的进度。综述状态为 `done` 后即可导出完整正文。
+
+### 按会议和年份研究论文集
+
+在“新建任务”选择“会议研究”，输入会议和举办年份。支持 CoRL、RSS、ICRA、IROS、CVPR、ICCV、NeurIPS、ICML、ICLR。工作台展示目录来源、收录篇数、摘要覆盖和本届热点。每项热点可以查看对应的会内论文和补充检索的会外工作。
+
+```bash
+paper-research-client conference start CoRL 2026 --focus WAM --focus VLA
+paper-research-client status TASK_ID
+paper-research-client conference export TASK_ID -o trends.md
+paper-research-client ideas list TASK_ID
+paper-research-client ideas export TASK_ID IDEA_ID -o focus.md
+```
+
+这条命令分别调研世界动作模型（WAM）与视觉语言动作模型（VLA）。每个专题独立记录代表论文、外部证据和机器人研究候选。也可先省略 `--focus`，读完趋势后在网页中追加，或运行 `paper-research-client ideas start --task-id TASK_ID --focus "选题"`。
+
+热点图按每篇论文的主主题计数，占比以本届已收录的全部论文为分母。专题按自己的选题匹配论文，同一篇可以出现在多个专题中。会外对照用于核实已有研究和候选差异。
+
+### 追踪 benchmark 的后续结果
+
+在“新建任务”选择“基准追踪”，输入论文链接、项目页或 arXiv 编号。工作台识别基准名称和原文结果表，检索同名论文与施引论文，再核对可用原文里的数字。
+
+```bash
+paper-research-client benchmark start https://univtac.github.io/ --year-from 2026
+paper-research-client status TASK_ID
+paper-research-client benchmark export TASK_ID -o benchmark.md
+```
+
+只有名称和结果数字出现在同一段原文中的论文会计入“报告了结果”。引用一篇论文不等于在它的基准上做了实验。高低比较使用原文该任务的最高数字，并把仿真和实机分开；对不上任务或场景时，结果只记录数字。施引检索有上限，页面会写明取回数量和未读全文的篇数。
 
 ### 构思机器人研究 Idea
 
