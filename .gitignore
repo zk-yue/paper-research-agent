@@ -8,9 +8,7 @@ __pycache__/
 # Environment
 .env
 .env.*
-!.env.example
 *.env
-!.env.example
 
 # Authentication belongs to the local CLI / machine, never the repository.
 .codex/
@@ -36,13 +34,12 @@ service-account*.json
 *.p12
 *.pfx
 
-# Task data & history
+# Session outputs and private files from previous checkouts
 task_data/
 history/
 outputs/
 runs/
-papers/**
-!papers/.gitkeep
+papers/
 instruction_presets/**
 review_templates/**
 config/papers_keywords.json
@@ -57,10 +54,6 @@ config/*.local.*
 release/
 releases/
 
-# Frontend
-frontend/dist/
-node_modules/
-
 # macOS
 .DS_Store
 
@@ -69,7 +62,7 @@ node_modules/
 .idea/
 *.swp
 *.swo
-backend/data/prompt_logs/
+backend/data/
 .omc/
 .claude/
 .pytest_cache/

@@ -1,14 +1,12 @@
 from unittest.mock import Mock
 
-from backend import retrieval
+from backend.session import retrieval
 
 
-def seed(name, refs, score=5, status="included"):
+def seed(name, refs):
     return {
         "title": name,
         "paper_id": name,
-        "relevance_score": score,
-        "screening_status": status,
         "referenced_works": refs,
     }
 
@@ -29,8 +27,8 @@ def test_references_use_actual_direct_seed_frequency_and_server_date_filter(monk
             ["https://openalex.org/W2", "https://openalex.org/W1", "https://openalex.org/W1"],
         ),
         seed("Seed B", ["https://openalex.org/W1"]),
-        seed("Supporting", ["https://openalex.org/W3"], 3, "supporting"),
-        seed("Pending", ["https://openalex.org/W4"], 5, "pending"),
+        seed("Seed B", ["https://openalex.org/W3"]),
+        {**seed("Withdrawn", ["https://openalex.org/W4"]), "is_retracted": True},
     ]
     fake = Mock()
     fake.json.return_value = {"meta": {"count": 3}, "results": [work("W2"), work("W1"), work("W3")]}
@@ -85,7 +83,7 @@ def test_reference_source_failure_is_preserved(monkeypatch):
     assert "403" in result.warnings[0]
 
 
-def test_explicit_prior_art_selection_excludes_retracted_and_needs_no_topic_score(monkeypatch):
+def test_trace_excludes_retracted_seeds(monkeypatch):
     papers = [
         {"title": "Prior art", "referenced_works": ["W1"]},
         {"title": "Retracted", "is_retracted": True, "referenced_works": ["W2"]},
@@ -93,9 +91,7 @@ def test_explicit_prior_art_selection_excludes_retracted_and_needs_no_topic_scor
     fetch = Mock()
     fetch.return_value.json.return_value = {"meta": {"count": 1}, "results": [work("W1")]}
     monkeypatch.setattr(retrieval, "_get", fetch)
-    assert not retrieval.retrieve_references(papers, 1900)
-    fetch.assert_not_called()
-    result = retrieval.retrieve_references(papers, 1900, selected=True)
+    result = retrieval.retrieve_references(papers, 1900)
     assert result[0]["title"] == "Paper W1"
     assert result.diagnostics[0]["seed_count"] == 1
 
@@ -106,7 +102,7 @@ def test_forward_citations_require_real_edges_and_filter_at_source(monkeypatch):
         seed("W2", []),
         seed("W1", []),
         seed("Arxiv-only", []),
-        seed("W3", [], score=1),
+        {**seed("W3", []), "is_retracted": True},
     ]
     works = [
         {**work("W9"), "referenced_works": ["W2"]},
@@ -139,7 +135,7 @@ def test_forward_citations_bound_selected_seeds_and_output(monkeypatch):
     works = [{**work(f"W{i}"), "referenced_works": ["W2"]} for i in range(101, 151)]
     fetch = Mock(return_value=Mock(json=lambda: {"meta": {"count": 50}, "results": works}))
     monkeypatch.setattr(retrieval, "_get", fetch)
-    result = retrieval.retrieve_citing_works(seeds, 2021, limit=90, selected=True)
+    result = retrieval.retrieve_citing_works(seeds, 2021, limit=90)
     assert result.diagnostics[0]["requested_seed_count"] == 20
     assert result.diagnostics[0]["seeds_with_openalex_id"] == 40
     assert result.diagnostics[0]["truncated"] and len(result) == 20

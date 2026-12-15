@@ -20,4 +20,4 @@ body:
     id: alternatives
     attributes:
       label: Alternatives or trade-offs
-      description: Note changes to model usage, latency, data access, or existing workflows.
+      description: Note changes to latency, data access, or existing workflows.

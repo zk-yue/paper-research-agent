@@ -1,2 +1,1 @@
-# Dependencies are maintained in pyproject.toml.
--e .
+-r .agents/skills/paper-research/requirements.txt

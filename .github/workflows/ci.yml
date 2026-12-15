@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
+  skill:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -30,27 +30,9 @@ jobs:
       - run: python -m ruff format --check .
       - run: python -m pytest
 
-  frontend:
+  package:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-
-  distributions:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,36 +41,20 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-      - name: Check publishable source files
-        run: python scripts/check_release.py
-      - name: Check reachable Git history
-        run: python scripts/check_release.py --history
+      - run: make release-check
       - run: python -m pip install build
       - run: python -m build
-      - name: Inspect wheel and source archive contents
-        run: python scripts/check_release.py --archive dist/*.whl dist/*.tar.gz
-      - name: Install the wheel outside the source checkout
+      - run: python scripts/check_release.py --archive dist/*.whl dist/*.tar.gz
+      - name: Run the portable skill in a clean project
         run: |
-          python -m venv "$RUNNER_TEMP/package-smoke"
-          "$RUNNER_TEMP/package-smoke/bin/python" -m pip install dist/*.whl httpx
-      - name: Check installed entry point and API without research data or credentials
-        working-directory: ${{ runner.temp }}
-        env:
-          PAPER_RESEARCH_DATA_DIR: ${{ runner.temp }}/package-smoke-data
+          python -m zipfile -e dist/paper-research.zip "$RUNNER_TEMP/project/.agents/skills"
+          cd "$RUNNER_TEMP/project"
+          python -m venv .venv
+          .venv/bin/python -m pip install -r .agents/skills/paper-research/requirements.txt
+          .venv/bin/python .agents/skills/paper-research/scripts/research.py outputs/demo init "Test" --branches seed
+      - name: Read the same session using the installed helpers
         run: |
-          "$RUNNER_TEMP/package-smoke/bin/paper-research" --help
-          "$RUNNER_TEMP/package-smoke/bin/python" -I - <<'PY'
-          import importlib.metadata
-          from fastapi.testclient import TestClient
-          from backend.app import create_app
-          from paper_config import load_config
-          from settings import PROJECT_ROOT
-
-          distribution = importlib.metadata.distribution("paper-research-agent")
-          assert any(ep.name == "paper-research-server" for ep in distribution.entry_points)
-          assert not (PROJECT_ROOT / "pyproject.toml").exists()
-          assert load_config()["papers"] == []
-          with TestClient(create_app()) as client:
-              assert client.get("/api/health").json() == {"status": "ok"}
-              assert client.get("/api/tasks").json() == []
-          PY
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP/project"
+          python -I -m backend.session outputs/demo status
+          paper-research-session outputs/demo status

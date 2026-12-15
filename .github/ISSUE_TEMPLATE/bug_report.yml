@@ -1,12 +1,12 @@
 name: Bug report
-description: Report reproducible application behavior with sanitized details.
+description: Report reproducible skill behavior with sanitized details.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
         Please use a synthetic example. Never attach `.env`, authentication files,
-        raw prompt logs, private papers, or complete task directories.
+        private papers, or complete research directories.
         For a security issue, follow SECURITY.md instead of posting it publicly.
   - type: textarea
     id: behavior
@@ -26,7 +26,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OS, Python and Node versions, repository commit, model provider and CLI version if relevant. Do not include credentials.
+      description: OS, Python version, skill version or repository commit and invocation method. Do not include credentials.
     validations:
       required: true
   - type: textarea

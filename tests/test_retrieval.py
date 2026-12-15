@@ -2,9 +2,9 @@ import json
 from unittest.mock import Mock
 
 import pytest
-
-from backend import retrieval
-from tools import merge_paper_lists, search_papers_per_query
+from backend.session import retrieval
+from backend.session.corpus import create, ingest
+from backend.session.metadata import merge_paper_metadata
 
 
 def test_query_filters_publication_window_before_result_limit():
@@ -66,7 +66,7 @@ def test_sparse_phrase_query_gets_relaxed_pass_and_provenance(monkeypatch):
     assert any("上限" in warning for warning in result.warnings)
 
 
-def test_wrappers_preserve_diagnostics_and_merge_all_query_provenance(monkeypatch):
+def test_session_preserves_diagnostics_and_merges_all_query_provenance(tmp_path):
     papers = [
         {
             "paper_id": "2601.12345v1",
@@ -87,15 +87,16 @@ def test_wrappers_preserve_diagnostics_and_merge_all_query_provenance(monkeypatc
     result = retrieval.SearchResults(
         papers, diagnostics=[{"status": "success"}], warnings=["capped"]
     )
-    monkeypatch.setattr("tools.retrieve_queries", Mock(return_value=result))
-    merged = search_papers_per_query(["robot memory"])
-    assert len(merged) == 1
-    assert merged.diagnostics == [{"status": "success"}]
-    assert merged.warnings == ["capped"]
-    assert merged[0]["source"] == "arxiv+openalex"
-    assert merged[0]["matched_queries"] == ["robot memory", "robot planning"]
-    assert len(merged[0]["retrieval_provenance"]) == 2
-    assert merge_paper_lists([], merged)[0]["matched_queries"] == merged[0]["matched_queries"]
+    data = create(tmp_path / "run", "memory", ["direct"])
+    record = ingest(data, result, "direct", "search")
+    assert record["diagnostics"] == [{"status": "success"}]
+    assert record["warnings"] == ["capped"]
+    assert record["added"] == ["P001"]
+    merged = data["papers"]["P001"]
+    assert merged["source"] == "arxiv+openalex"
+    assert merged["matched_queries"] == ["robot memory", "robot planning"]
+    assert len(merged["retrieval_provenance"]) == 2
+    assert record["hits"]["P001"] == merged["retrieval_provenance"]
 
 
 def test_arxiv_error_entry_does_not_look_like_a_paper(monkeypatch):
@@ -149,28 +150,7 @@ def test_openalex_link_does_not_pretend_arxiv_was_queried():
     papers = [
         {"title": "A memory robot", "source": "openalex", "url": "https://arxiv.org/abs/2601.12345"}
     ]
-    assert merge_paper_lists([], papers)[0]["source"] == "openalex"
-
-
-def test_dedup_keeps_score_and_supporting_verdict_together():
-    existing = {
-        "title": "A memory robot",
-        "source": "openalex",
-        "relevance_score": 4,
-        "relevance_reason": "direct memory contribution",
-        "screening_status": "included",
-    }
-    incoming = {
-        "title": "A memory robot",
-        "source": "arxiv",
-        "relevance_score": 2,
-        "relevance_reason": "background only",
-        "screening_status": "excluded",
-    }
-    merged = merge_paper_lists([existing], [incoming])[0]
-    assert merged["relevance_score"] == 4
-    assert merged["relevance_reason"] == "direct memory contribution"
-    assert merged["screening_status"] == "included"
+    assert merge_paper_metadata({}, papers[0])["source"] == "openalex"
 
 
 def test_case_and_whitespace_equivalent_queries_are_not_requested_twice(monkeypatch):
@@ -376,27 +356,17 @@ def test_later_page_respects_shared_deadline(monkeypatch):
     assert result.diagnostics[0]["truncated"]
 
 
-def test_merging_forward_citations_preserves_distinct_seed_ids_and_screening_verdict():
-    primary = {
-        "title": "Robot",
-        "source": "arxiv",
-        "cites_seeds": ["W1"],
-        "relevance_score": 2,
-        "coverage_signals": {"method": "excluded"},
-    }
+def test_merging_forward_citations_preserves_distinct_seed_ids_and_retractions():
+    primary = {"title": "Robot", "source": "arxiv", "cites_seeds": ["W1"]}
     secondary = {
         "title": "Robot",
         "source": "openalex",
         "cites_seeds": ["W1", "W3"],
-        "relevance_score": 4,
-        "coverage_signals": {"method": "included"},
+        "is_retracted": True,
     }
-    (paper,) = merge_paper_lists([primary], [secondary])
-    assert paper["cites_seeds"] == ["W1", "W3"]
-    assert paper["coverage_signals"] == {"method": "included"}
-    secondary.pop("coverage_signals")
-    (paper,) = merge_paper_lists([primary], [secondary])
-    assert "coverage_signals" not in paper
+    merged = merge_paper_metadata(primary, secondary)
+    assert merged["cites_seeds"] == ["W1", "W3"]
+    assert merged["is_retracted"]
 
 
 def test_large_page_budget_cannot_spend_more_than_one_shared_180_second_window(monkeypatch):
